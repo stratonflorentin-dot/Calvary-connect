@@ -19,6 +19,7 @@ import { hoursSince, isOverdue, slaHours } from "@/lib/workflow/approvals";
 import { hydrateTrips } from "@/lib/trips/hydrate";
 import { TripFormDialog } from "@/components/trip/trip-form-dialog";
 import { TripFuelProgress } from "@/components/trip/trip-fuel-progress";
+import { ClientTrackingLink } from "@/components/trip/client-tracking-link";
 import {
   CheckCircle2,
   ClipboardList,
@@ -290,6 +291,7 @@ function TripsContent() {
                             >
                               {t.trip_number ?? `TRP-${t.id.slice(0, 6)}`}
                             </button>
+                            <ClientTrackingLink trip={t} compact className="mt-1" />
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex items-center gap-1.5 text-sm text-foreground">
@@ -437,6 +439,7 @@ function TripsContent() {
                         <span className="font-bold">{t.total_amount || t.sales_amount || t.totalAmount || t.salesAmount ? format(Number(t.total_amount ?? t.totalAmount ?? t.sales_amount ?? t.salesAmount), t.currency || "TZS") : "—"}</span>
                       </div>
                     </div>
+                    <ClientTrackingLink trip={t} className="mt-3" />
                     <div className="mt-3 pt-3 border-t border-border">
                       <TransitionButtons
                         kind="trip"

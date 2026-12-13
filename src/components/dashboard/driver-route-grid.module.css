@@ -1,0 +1,54 @@
+/* Driver "My routes" grid pulse. Colours are the system tokens (navy sidebar
+   surfaces, Calvary Cyan for delivered routes, --warning for the live trip),
+   so it matches the driver app's top bar and bottom tabs and follows dark mode. */
+.wrap {
+  --cyan: hsl(var(--sidebar-primary));
+  --live: hsl(var(--warning));
+  --ink: hsl(var(--sidebar-foreground));
+  position: relative; overflow: hidden; border-radius: .75rem; color: var(--ink);
+  background:
+    radial-gradient(90% 120% at 10% 0%, color-mix(in oklab, var(--cyan) 16%, transparent), transparent 60%),
+    linear-gradient(160deg, hsl(var(--sidebar-background)) 0%, hsl(var(--sidebar-accent)) 100%);
+  border: 1px solid hsl(var(--sidebar-border));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .1), 0 18px 40px -26px hsl(var(--foreground) / .45);
+}
+.head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: .9rem; padding: 1rem 1rem 0; position: relative; z-index: 1; }
+@media (min-width: 768px) { .head { padding: 1.25rem 1.25rem 0; } }
+.kicker { font-size: 10px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; color: var(--cyan); }
+.title { color: var(--ink); font-size: 1.2rem; font-weight: 900; letter-spacing: -.02em; }
+.stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: .5rem; width: 100%; }
+@media (min-width: 640px) { .stats { display: flex; flex-wrap: wrap; width: auto; } }
+.stat { padding: .5rem .75rem; border-radius: .6rem; background: rgb(255 255 255 / .06); border: 1px solid rgb(255 255 255 / .1); min-width: 88px; }
+.statV { font-size: 1.15rem; font-weight: 900; font-variant-numeric: tabular-nums; }
+.statL { font-size: 9.5px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; opacity: .65; }
+
+.svg { display: block; width: 100%; height: auto; }
+/* The map scales down on a phone, so its labels scale up to stay readable. */
+.label { font: 700 10px/1 ui-sans-serif, system-ui; fill: var(--ink); opacity: .85; }
+@media (max-width: 640px) { .label { font-size: 17px; } }
+
+.cell { stroke: color-mix(in oklab, var(--cyan) 14%, transparent); }
+.spark { stroke: var(--cyan); stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 18 900; stroke-dashoffset: 918; animation: spark 4s linear infinite; opacity: .7; }
+@keyframes spark { to { stroke-dashoffset: 0; } }
+.dot { fill: var(--cyan); animation: twinkle 3s ease-in-out infinite; }
+@keyframes twinkle { 0%, 100% { opacity: .1; } 50% { opacity: .8; } }
+
+.route { stroke: var(--cyan); stroke-opacity: .3; stroke-width: 2.2; fill: none; }
+.routePulse { stroke: var(--cyan); stroke-width: 2.6; fill: none; stroke-linecap: round; stroke-dasharray: 26 1000; stroke-dashoffset: 1026; animation: travel 3.4s cubic-bezier(.45, 0, .25, 1) infinite; filter: drop-shadow(0 0 5px var(--cyan)); }
+@keyframes travel { to { stroke-dashoffset: 0; } }
+.active { stroke: var(--live); stroke-opacity: .55; stroke-width: 3; fill: none; stroke-dasharray: 6 6; animation: march 1s linear infinite; }
+@keyframes march { to { stroke-dashoffset: -12; } }
+.activePulse { stroke: var(--live); stroke-width: 3.2; fill: none; stroke-linecap: round; stroke-dasharray: 34 1000; stroke-dashoffset: 1034; animation: travel 2.2s cubic-bezier(.45, 0, .25, 1) infinite; filter: drop-shadow(0 0 7px var(--live)); }
+
+.node { fill: var(--cyan); }
+.nodeRing { fill: none; stroke: var(--cyan); transform-box: fill-box; transform-origin: center; animation: ring 2.8s ease-out infinite; }
+@keyframes ring { from { transform: scale(.5); opacity: .9; } to { transform: scale(2.4); opacity: 0; } }
+
+.empty { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 2rem; opacity: .8; font-size: .9rem; }
+.legend { display: flex; gap: 1rem; padding: 0 1rem 1rem; font-size: 11px; opacity: .7; position: relative; }
+.legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: .4rem; vertical-align: middle; }
+
+@media (prefers-reduced-motion: reduce) {
+  .wrap * { animation: none !important; }
+  .routePulse, .activePulse, .spark { display: none; }
+}

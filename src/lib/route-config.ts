@@ -16,6 +16,7 @@ import {
   CalendarDays,
   FileText,
   Ship,
+  Globe,
 } from "lucide-react";
 
 /** Every authenticated role can open the home dashboard and profile. */
@@ -80,6 +81,13 @@ export const ROUTE_CONFIG: RouteConfig[] = [
     label: "Sales Pipelines",
     allowedRoles: ["CEO", "ADMIN", "OPERATOR", "ACCOUNTANT", "SALESMAN"],
     icon: Briefcase,
+    category: "sales",
+  },
+  {
+    path: "/website",
+    label: "Website",
+    allowedRoles: ["CEO", "ADMIN", "SALESMAN", "OPERATOR", "ACCOUNTANT"],
+    icon: Globe,
     category: "sales",
   },
   {

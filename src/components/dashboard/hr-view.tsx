@@ -54,8 +54,6 @@ export function HRView() {
 
   return (
     <RoleDashboard
-      eyebrow="HR Console"
-      title="Welcome"
       subtitle={`${stats.active} active team members · ${stats.pendingAllowance} allowances waiting · ${format(stats.payMonth)} paid this month`}
       onRefresh={load}
       storageKey="hr-dash"

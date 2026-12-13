@@ -10,6 +10,7 @@ import { PageShell, PageHeader, StatCard, SectionCard, EmptyState, PageSkeleton,
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { VehicleFormDialog } from "@/components/fleet/vehicle-form-dialog";
+import { TruckShowroom } from "@/components/fleet/truck-showroom";
 import {
   AlertTriangle,
   CarFront,
@@ -18,11 +19,13 @@ import {
   Container,
   Fuel,
   Gauge,
+  LayoutGrid,
   Link2,
   Pencil,
   Plus,
   Search,
   Shield,
+  Sparkles,
   Truck,
   Wrench,
 } from "lucide-react";
@@ -85,6 +88,13 @@ export default function FleetPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Vehicle | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Showroom or list, remembered per browser. Both use the same search and filter chips.
+  const [view, setView] = useState<"showroom" | "list">("showroom");
+  useEffect(() => {
+    const saved = localStorage.getItem("fleet-view");
+    if (saved === "list" || saved === "showroom") setView(saved);
+  }, []);
+  const changeView = (v: "showroom" | "list") => { setView(v); localStorage.setItem("fleet-view", v); };
 
   const load = async () => {
     setLoading(true);
@@ -246,12 +256,38 @@ export default function FleetPage() {
                     </button>
                   ))}
                 </div>
-                <div className="relative w-full sm:w-64">
+                <div className="flex items-center gap-2 sm:ml-auto">
+                <div role="group" aria-label="View" className="inline-flex shrink-0 rounded-lg border border-border bg-card p-0.5">
+                  {([["showroom", "Showroom", Sparkles], ["list", "List", LayoutGrid]] as const).map(([key, label, Icon]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      aria-pressed={view === key}
+                      onClick={() => changeView(key)}
+                      className={cn(
+                        "flex items-center gap-1.5 px-2.5 h-8 rounded-md text-xs font-bold transition-colors",
+                        view === key ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <Icon className="w-3.5 h-3.5" /> {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative w-full sm:w-56">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                   <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search plate, make…" className="pl-9 h-9" />
                 </div>
+                </div>
               </div>
 
+              {view === "showroom" && filtered.length > 0 ? (
+                <TruckShowroom
+                  vehicles={filtered}
+                  initialId={selectedId}
+                  onChoose={setSelectedId}
+                  chooseLabel="View details"
+                />
+              ) : (
               <SectionCard title={`Vehicles (${filtered.length})`} padded={false}>
                 {filtered.length === 0 ? (
                   <EmptyState
@@ -320,6 +356,7 @@ export default function FleetPage() {
                   </motion.div>
                 )}
               </SectionCard>
+              )}
             </div>
 
             <div className="space-y-6">

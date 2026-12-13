@@ -51,8 +51,6 @@ export function CashierView() {
 
   return (
     <RoleDashboard
-      eyebrow="Cashier Console"
-      title="Welcome"
       subtitle={`${formatCurrency(balance, pettyCashCurrency)} in the cash box · ${todayTotals.count} entries today`}
       onRefresh={load}
       storageKey="cashier-dash"

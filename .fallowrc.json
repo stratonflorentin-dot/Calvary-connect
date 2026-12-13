@@ -1,7 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   // temp-api-anything is a separate git repo checked out inside this folder
-  "ignorePatterns": ["temp-api-anything/**"],
+  // public/ is served as static files (sw.js, the website and its vendored Leaflet);
+  // templates/ holds Calvary document templates kept for reference.
+  "ignorePatterns": ["temp-api-anything/**", "public/**", "templates/**"],
   // Loaded via dynamicImport() in src/instrumentation.ts and via "next/*" in .eslintrc.json
   "ignoreDependencies": ["@opentelemetry/exporter-jaeger", "eslint-config-next"],
   "ignoreExports": [

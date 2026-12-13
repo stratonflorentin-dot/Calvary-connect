@@ -1,3 +1,4 @@
+// fallow-ignore-file unused-file -- TRA EFD/VFD integration seam, wired once TRA credentials are issued
 /**
  * EFD / EFDMS fiscalization seam (Tanzania).
  *

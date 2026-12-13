@@ -6,9 +6,10 @@ const MAPTILER_KEY = process.env.NEXT_PUBLIC_MAPTILER_API_KEY;
  * Basemap providers, dark-first to match this app's theme (the 3D view uses
  * the same dark palette — see fleet-map-3d-canvas.tsx) instead of a light
  * tan map sitting inside a dark dashboard. MapTiler's "Streets Dark" raster
- * tiles lead when a key is configured (full road/building/POI detail,
- * richer than the free CARTO tiles); CARTO Dark Matter, then plain OSM,
- * stay as no-key fallbacks purely for uptime if MapTiler is ever unavailable.
+ * tiles lead when a key is configured; OpenStreetMap stays as the no-key
+ * fallback. CARTO's raster tiles were removed (Dec 2026): they now need an
+ * API key and answer 200 with an "API KEY REQUIRED" image, which Leaflet
+ * treats as a successful load, so the fallback chain never moved past them.
  */
 export const FLEET_MAP_TILE_LAYERS: {
   id: string;
@@ -29,16 +30,6 @@ export const FLEET_MAP_TILE_LAYERS: {
       ]
     : []),
   {
-    id: "carto-dark",
-    url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-    options: {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>',
-      maxZoom: 19,
-      subdomains: "abcd",
-    },
-  },
-  {
     id: "osm",
     url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
     options: {
@@ -55,16 +46,6 @@ export const FLEET_MAP_TILE_LAYERS: {
       attribution:
         '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
       maxZoom: 19,
-    },
-  },
-  {
-    id: "carto",
-    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    options: {
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>',
-      maxZoom: 19,
-      subdomains: "abcd",
     },
   },
 ];

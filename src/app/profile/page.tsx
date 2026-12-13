@@ -3,6 +3,7 @@
 import { useState, useRef } from 'react';
 import { useSupabase } from '@/components/supabase-provider';
 import { useRole } from '@/hooks/use-role';
+import { toast } from '@/hooks/use-toast';
 import { PageShell } from '@/components/shell';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -53,7 +54,7 @@ export default function ProfilePage() {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        alert('Image must be less than 5MB');
+        toast({ title: 'Photo too large', description: 'Please choose a photo under 5 MB.', variant: 'destructive' });
         return;
       }
       setAvatarFile(file);
@@ -147,10 +148,10 @@ export default function ProfilePage() {
 
       setIsEditing(false);
       setAvatarFile(null);
-      alert('Profile updated successfully!');
+      toast({ title: 'Profile updated' });
     } catch (error: any) {
       console.error('Error updating profile:', error);
-      alert('Failed to update profile: ' + (error.message || 'Please try again.'));
+      toast({ title: 'Could not update profile', description: error.message || 'Please try again.', variant: 'destructive' });
     } finally {
       setLoading(false);
     }

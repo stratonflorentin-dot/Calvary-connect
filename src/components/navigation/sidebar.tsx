@@ -74,6 +74,7 @@ const routeIconMap: Record<string, any> = {
   "/trip-history": ClipboardList,
   "/bookings": CalendarDays,
   "/map": MapPin,
+  "/website": Globe,
   "/customers": Building2,
   "/email": Mail,
   "/sales": Briefcase,

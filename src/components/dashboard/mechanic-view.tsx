@@ -58,8 +58,6 @@ export function MechanicView() {
 
   return (
     <RoleDashboard
-      eyebrow="Mechanic Console"
-      title="Welcome"
       subtitle={`${stats.requested} requested · ${stats.inProgress} in progress · ${stats.parts} parts request${stats.parts === 1 ? "" : "s"} pending`}
       onRefresh={load}
       storageKey="mechanic-dash"

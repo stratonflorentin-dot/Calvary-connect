@@ -33,6 +33,7 @@ import { cn } from "@/lib/utils";
 import { REPORTING_CURRENCY, normalizeCurrency } from "@/lib/finance/multi-currency";
 import { isOverdue } from "@/lib/workflow/approvals";
 import { hydrateTrips } from "@/lib/trips/hydrate";
+import { RoleHero } from "./shared/role-hero";
 
 /**
  * Executive dashboard.
@@ -193,21 +194,16 @@ export function CeoView() {
 
   return (
     <div className="space-y-6">
-      {/* Command header */}
-      <div className="cv-command-header p-5">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <p className="text-[10px] font-black uppercase tracking-widest opacity-80 mb-1">Executive Command</p>
-            <h1 className="text-2xl font-black tracking-tight">{greeting()}{firstName ? `, ${firstName}` : ""}</h1>
-            <p className="text-sm opacity-90 mt-1">
-              {stats.activeTrips} active shipments · {stats.utilization.toFixed(0)}% fleet utilization · {alerts.length === 0 ? "nothing needs your attention" : `${alerts.length} attention item${alerts.length === 1 ? "" : "s"}`}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <RefreshControl onRefresh={load} storageKey="ceo-dashboard" autoSeconds={60} compact />
-          </div>
-        </div>
-      </div>
+      <RoleHero
+        title={`${greeting()}${firstName ? `, ${firstName}` : ""}`}
+        subtitle={alerts.length === 0 ? "Nothing needs your attention right now." : `${alerts.length} item${alerts.length === 1 ? "" : "s"} need${alerts.length === 1 ? "s" : ""} your attention.`}
+        highlights={[
+          { label: "Active shipments", value: stats.activeTrips },
+          { label: "Fleet utilization", value: `${stats.utilization.toFixed(0)}%` },
+          { label: "Attention items", value: alerts.length },
+        ]}
+        actions={<RefreshControl onRefresh={load} storageKey="ceo-dashboard" autoSeconds={60} compact />}
+      />
 
       {/* Alerts */}
       {alerts.length > 0 && (

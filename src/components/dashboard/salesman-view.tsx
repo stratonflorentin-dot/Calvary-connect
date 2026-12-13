@@ -70,8 +70,6 @@ export default function SalesmanDashboard() {
 
   return (
     <RoleDashboard
-      eyebrow="Sales Console"
-      title="Welcome"
       subtitle={`${stats.openQuotes} open quotes · ${stats.openBookings} bookings live · ${format(stats.monthRevenue)} closed this month`}
       onRefresh={load}
       storageKey="salesman-dash"

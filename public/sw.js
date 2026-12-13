@@ -102,6 +102,10 @@ self.addEventListener('fetch', (event) => {
   // manages same-origin assets; third-party requests go straight to network.
   if (url.origin !== self.location.origin) return;
 
+  // BYPASS: the public website (/site) and its video. The browser and CDN cache
+  // it already, and routing <video> range requests through the worker breaks seeking.
+  if (url.pathname.startsWith('/site') || url.pathname.startsWith('/api/public/')) return;
+
   // Next.js JS/CSS chunks change on every deploy; cache them via NetworkFirst
   // instead of CacheFirst so stale app bundles are never served after a release.
   const isAppAsset =

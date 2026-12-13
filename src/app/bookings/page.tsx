@@ -287,6 +287,16 @@ function BookingsContent() {
 
       if (error) throw error;
 
+      // Opened from a website request (/website → Create booking): link the two.
+      const websiteRequestId = searchParams.get('website_request');
+      if (websiteRequestId && data?.id) {
+        const { error: linkError } = await supabase
+          .from('website_booking_requests')
+          .update({ status: 'converted', booking_id: data.id })
+          .eq('id', websiteRequestId);
+        if (linkError) console.error('Could not link website request:', linkError);
+      }
+
       toast({ title: 'Success', description: 'Booking created successfully' });
       setIsAddDialogOpen(false);
       setFormData({

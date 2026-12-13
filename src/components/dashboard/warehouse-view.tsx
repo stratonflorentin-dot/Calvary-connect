@@ -61,8 +61,6 @@ export function WarehouseView() {
 
   return (
     <RoleDashboard
-      eyebrow="Warehouse Console"
-      title="Welcome"
       subtitle={`${stats.totalItems} item${stats.totalItems === 1 ? "" : "s"} · ${stats.lowStock} low on stock · ${stats.pending} parts request${stats.pending === 1 ? "" : "s"} pending`}
       onRefresh={load}
       storageKey="warehouse-dash"

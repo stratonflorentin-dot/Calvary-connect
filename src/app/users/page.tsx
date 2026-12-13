@@ -122,7 +122,7 @@ export default function UsersPage() {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 8 * 1024 * 1024) {
-        alert('Photo must be less than 8MB');
+        toast({ title: 'Photo too large', description: 'Please choose a photo under 8 MB.', variant: 'destructive' });
         return;
       }
       setSelectedPhoto(file);
@@ -275,7 +275,7 @@ export default function UsersPage() {
       });
     } catch (error: any) {
       console.error('Error deleting user:', error);
-      alert('Failed to delete user: ' + error.message);
+      toast({ title: 'Could not delete user', description: error.message, variant: 'destructive' });
     }
   };
 
@@ -304,13 +304,13 @@ export default function UsersPage() {
 
       // Only CEO and ADMIN can change role to CEO
       if (updateData.role === 'CEO' && role !== 'CEO' && role !== 'ADMIN') {
-        alert("You don't have permission to assign CEO role.");
+        toast({ title: 'Not allowed', description: "Only the CEO can assign the CEO role.", variant: 'destructive' });
         return;
       }
 
       // Prevent changing ADMIN user role/status (for protection)
       if (editingUser.role === 'ADMIN' && updateData.role !== 'ADMIN') {
-        alert('Cannot change the role of the system Admin.');
+        toast({ title: 'Not allowed', description: 'The system Admin role cannot be changed.', variant: 'destructive' });
         return;
       }
 
@@ -333,7 +333,7 @@ export default function UsersPage() {
       console.log('User updated successfully');
     } catch (error: any) {
       console.error('Error updating user:', error);
-      alert('Failed to update user: ' + error.message);
+      toast({ title: 'Could not update user', description: error.message, variant: 'destructive' });
     }
   };
 
@@ -355,7 +355,7 @@ export default function UsersPage() {
                     try {
                       const results = await backfillEmployeeIdsAction(dryRun, await requireAccessToken());
                       if (results.length === 0) {
-                        alert("All employees already have Employee IDs assigned!");
+                        toast({ title: 'Nothing to do', description: 'Every employee already has an Employee ID.' });
                         return;
                       }
                       
@@ -369,13 +369,13 @@ export default function UsersPage() {
                           await runBackfill(false);
                         }
                       } else {
-                        alert(`SUCCESS!\n\nSuccessfully saved the following changes to the database:\n\n${listText}`);
+                        toast({ title: `Employee IDs assigned (${results.length})`, description: results.slice(0, 5).map(r => `${r.name}: ${r.newId}`).join(' · ') + (results.length > 5 ? ' …' : '') });
                         // Refresh users list
                         const updatedUsers = await getUsersAction(await requireAccessToken());
                         setUsers(updatedUsers || []);
                       }
                     } catch (err: any) {
-                      alert("Error: " + err.message);
+                      toast({ title: 'Could not assign Employee IDs', description: err.message, variant: 'destructive' });
                     }
                   };
                   await runBackfill(true);
@@ -397,7 +397,7 @@ export default function UsersPage() {
                     setUsers(usersData || []);
                   } catch (error: any) {
                     console.error('[UsersPage] Refresh exception:', error);
-                    alert('Error: ' + error.message);
+                    toast({ title: 'Could not refresh users', description: error.message, variant: 'destructive' });
                   } finally {
                     setIsLoading(false);
                   }

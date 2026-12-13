@@ -1,6 +1,5 @@
 "use client";
 
-export const dynamic = 'force-dynamic';
 
 import { PageShell, PageHeader } from '@/components/shell';
 import { useRole } from '@/hooks/use-role';

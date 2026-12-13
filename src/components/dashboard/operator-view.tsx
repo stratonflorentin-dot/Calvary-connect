@@ -60,8 +60,6 @@ export function OperatorView() {
 
   return (
     <RoleDashboard
-      eyebrow="Operations Console"
-      title="Welcome"
       subtitle={`${stats.inTransit} in transit · ${stats.pending} pending · ${stats.overdue} overdue · ${stats.available} vehicles available`}
       onRefresh={load}
       storageKey="operator-dash"

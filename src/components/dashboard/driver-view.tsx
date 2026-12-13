@@ -7,6 +7,8 @@ import { useSupabase } from "@/components/supabase-provider";
 import { useCurrency } from "@/hooks/use-currency";
 import { StatCard, SectionCard, EmptyState, RefreshControl } from "@/components/shell";
 import { TransitionButtons } from "@/components/workflow/transition-buttons";
+import { RoleHero } from "./shared/role-hero";
+import { DriverRouteGrid } from "./driver-route-grid";
 import { useRole } from "@/hooks/use-role";
 import { hydrateTrips } from "@/lib/trips/hydrate";
 import { cn } from "@/lib/utils";
@@ -77,11 +79,6 @@ function StepProgress({ status }: { status: string }) {
   );
 }
 
-function initials(name?: string | null): string {
-  if (!name) return "D";
-  return name.trim().split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
-}
-
 export function DriverView() {
   const { user } = useSupabase();
   const { role } = useRole();
@@ -98,8 +95,8 @@ export function DriverView() {
     // Drivers may be stored on the trip under `driverId` (camel) OR
     // `driver_id` (snake) depending on when the row was written. Try both.
     const [byCamel, byUnderscore, f, a] = await Promise.all([
-      supabase.from("trips").select("*").eq("driverId", user.id).order("created_at", { ascending: false }).limit(20),
-      supabase.from("trips").select("*").eq("driver_id", user.id).order("created_at", { ascending: false }).limit(20),
+      supabase.from("trips").select("*").eq("driverId", user.id).order("created_at", { ascending: false }).limit(60),
+      supabase.from("trips").select("*").eq("driver_id", user.id).order("created_at", { ascending: false }).limit(60),
       supabase.from("fuel_requests").select("*").eq("driver_id", user.id).order("created_at", { ascending: false }).limit(10),
       // driver_allowances (not the legacy allowances table — nothing ever
       // successfully writes to that one, see src/app/allowances/actions.ts)
@@ -151,22 +148,18 @@ export function DriverView() {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl bg-gradient-to-br from-neutral-900 via-neutral-900 to-neutral-800 text-white p-5 border border-orange-500/20">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-full bg-orange-500 text-white flex items-center justify-center font-bold text-sm shrink-0">
-              {initials(user?.name)}
-            </div>
-            <div className="min-w-0">
-              <p className="text-lg font-black tracking-tight truncate">Hi {firstName},</p>
-              <p className="text-sm text-white/70 truncate">
-                {currentTrip ? `On trip ${currentTrip.trip_number ?? currentTrip.id.slice(0, 6)}` : "No active trip — you're free"}
-              </p>
-            </div>
-          </div>
-          <RefreshControl onRefresh={load} storageKey="driver-dash" compact />
-        </div>
-      </div>
+      <RoleHero
+        role="DRIVER"
+        title={`Hi ${firstName}`}
+        subtitle={currentTrip
+          ? `On trip ${currentTrip.trip_number ?? currentTrip.id.slice(0, 6)} · ${currentTrip.origin ?? "—"} → ${currentTrip.destination ?? "—"}`
+          : "No active trip right now. You're free."}
+        highlights={[
+          { label: "Delivered this month", value: completedThisMonth },
+          { label: "Pending fuel", value: pendingFuel },
+        ]}
+        actions={<RefreshControl onRefresh={load} storageKey="driver-dash" compact />}
+      />
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Completed this month" value={completedThisMonth} icon={CheckCircle2} accent="bg-orange-500/10 text-orange-500" />
@@ -250,6 +243,9 @@ export function DriverView() {
           </div>
         )}
       </SectionCard>
+
+      {/* After the live shipment: on a phone the driver needs the trip controls first. */}
+      <DriverRouteGrid trips={trips} />
 
       <SectionCard title="Quick actions" subtitle="Common driver tasks">
         <div className="grid grid-cols-2 gap-3">

@@ -9,6 +9,11 @@ const nextConfig: NextConfig = {
   // upload route — keep it external so webpack doesn't try to bundle its
   // Node canvas/worker shims.
   serverExternalPackages: ['pdfjs-dist'],
+  // Debug console.log calls stay in development but are stripped from
+  // production bundles; warnings and errors are kept for diagnosing issues.
+  compiler: {
+    removeConsole: process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn'] } : false,
+  },
   eslint: {
     ignoreDuringBuilds: false,
   },
@@ -59,12 +64,30 @@ const nextConfig: NextConfig = {
     }
     return config;
   },
+  // Public website (public/site). On the marketing domain it is the home page;
+  // on any host it is also reachable at /site. Staff keep using "/" on the app
+  // host. Keep this host list in step with isWebsiteHost() in middleware.ts.
+  async rewrites() {
+    return {
+      beforeFiles: [
+        { source: '/', has: [{ type: 'host', value: '(www\\.)?calvary\\.co\\.tz' }], destination: '/site/index.html' },
+        { source: '/site', destination: '/site/index.html' },
+      ],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     // Security headers (CSP, HSTS, X-Frame-Options, etc.) are set exclusively
     // in src/middleware.ts. They used to be duplicated here with slightly
     // different directives, which drifted out of sync — see project history.
     // Do not re-add them here; edit middleware.ts instead.
     return [
+      {
+        // Website photos and videos rarely change; let browsers and the CDN keep them.
+        source: '/site/assets/:path*',
+        headers: [{ key: 'Cache-Control', value: 'public, max-age=604800, stale-while-revalidate=86400' }],
+      },
       {
         source: '/manifest.json',
         headers: [

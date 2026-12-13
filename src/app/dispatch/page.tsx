@@ -16,6 +16,7 @@ import { hoursSince, isOverdue, slaHours } from "@/lib/workflow/approvals";
 import { toast } from "@/hooks/use-toast";
 import { PageShell, PageHeader, RefreshControl } from "@/components/shell";
 import { hydrateTrips } from "@/lib/trips/hydrate";
+import { ClientTrackingLink } from "@/components/trip/client-tracking-link";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 type TripStatus = "pending" | "loading" | "in_transit" | "delivered" | "cancelled";
@@ -33,6 +34,7 @@ interface DispatchTrip {
   created_at?: string;
   estimated_arrival?: string;
   revenue?: number;
+  tracking_code?: string;
 }
 
 // ─── Column Config ────────────────────────────────────────────────────────────
@@ -156,6 +158,8 @@ function TripCard({
           )}
         </div>
 
+        <ClientTrackingLink trip={trip} compact className="mt-2" />
+
         {/* SLA warning */}
         {overdue && (
           <div className="flex items-center gap-1 mt-2 px-2 py-1 rounded-md bg-destructive/10 text-destructive text-[10px] font-bold uppercase tracking-wider">
@@ -277,6 +281,7 @@ export default function DispatchBoardPage() {
         created_at: r.created_at,
         estimated_arrival: r.estimated_arrival,
         revenue: r.revenue ?? r.price,
+        tracking_code: r.tracking_code ?? undefined,
       }));
       setTrips(mapped);
     } else if (error) {

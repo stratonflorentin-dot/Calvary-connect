@@ -133,8 +133,6 @@ export function AccountantView() {
 
   return (
     <RoleDashboard
-      eyebrow="Accountant Console"
-      title="Welcome"
       subtitle={`${stats.pendingExpenses} expenses to review · ${stats.arOverdue} overdue AR · ${apTotalLabel} owed to vendors`}
       onRefresh={load}
       storageKey="accountant-dash"

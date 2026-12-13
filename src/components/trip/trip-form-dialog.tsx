@@ -13,6 +13,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { PlaceAutocomplete } from "@/components/ui/place-autocomplete";
+import { ClientTrackingLink } from "@/components/trip/client-tracking-link";
+import { TruckShowroomDialog } from "@/components/fleet/truck-showroom-dialog";
 import { Loader2, Plus, Route as RouteIcon, Save, Sparkles, X } from "lucide-react";
 import dynamic from "next/dynamic";
 
@@ -113,6 +115,8 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
   const [suggesting, setSuggesting] = useState(false);
   const [suggestions, setSuggestions] = useState<DispatchSuggestion[]>([]);
   const [suggestionCaveats, setSuggestionCaveats] = useState<string[]>([]);
+  // Which truck slot the showroom is choosing for: the main one, or an extra assignment by index.
+  const [showroomFor, setShowroomFor] = useState<"main" | number | null>(null);
   const isEdit = Boolean(trip?.id);
 
   useEffect(() => {
@@ -383,6 +387,16 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
   };
 
   return (
+    <>
+    <TruckShowroomDialog
+      open={showroomFor !== null}
+      onOpenChange={(o) => { if (!o) setShowroomFor(null); }}
+      currentId={showroomFor === "main" ? form.truckId : typeof showroomFor === "number" ? extraAssignments[showroomFor]?.truckId : null}
+      onPick={(id) => {
+        if (showroomFor === "main") patch({ truckId: id });
+        else if (typeof showroomFor === "number") patchExtraAssignment(showroomFor, { truckId: id });
+      }}
+    />
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[640px] max-h-[90vh] p-0 sm:p-0 overflow-hidden flex flex-col">
         <DialogHeader className="p-4 sm:p-6 pb-0 shrink-0">
@@ -392,6 +406,11 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
             </div>
             <DialogTitle>{isEdit ? "Edit trip" : "Create new trip"}</DialogTitle>
           </div>
+          {isEdit && trip?.tracking_code ? (
+            <ClientTrackingLink trip={trip} className="pt-2" />
+          ) : !isEdit ? (
+            <p className="pt-1 text-xs text-muted-foreground">A private tracking code for the client is created automatically when you save.</p>
+          ) : null}
         </DialogHeader>
 
         <form onSubmit={save} className="flex flex-col flex-1 min-h-0">
@@ -529,7 +548,7 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Truck</Label>
+                <div className="flex items-center justify-between"><Label className="text-xs">Truck</Label><button type="button" onClick={() => setShowroomFor("main")} className="flex items-center gap-1 text-[11px] font-bold text-primary hover:underline"><Sparkles className="w-3 h-3" /> Showroom</button></div>
                 <Select value={form.truckId || "__none"} onValueChange={(v) => patch({ truckId: v === "__none" ? "" : v })}>
                   <SelectTrigger><SelectValue placeholder="Select truck" /></SelectTrigger>
                   <SelectContent>
@@ -565,7 +584,7 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
                       </Select>
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs">Truck {i + 2}</Label>
+                      <div className="flex items-center justify-between"><Label className="text-xs">Truck {i + 2}</Label><button type="button" onClick={() => setShowroomFor(i)} className="flex items-center gap-1 text-[11px] font-bold text-primary hover:underline"><Sparkles className="w-3 h-3" /> Showroom</button></div>
                       <Select value={a.truckId || "__none"} onValueChange={(v) => patchExtraAssignment(i, { truckId: v === "__none" ? "" : v })}>
                         <SelectTrigger><SelectValue placeholder="Select truck" /></SelectTrigger>
                         <SelectContent>
@@ -693,5 +712,6 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
         </form>
       </DialogContent>
     </Dialog>
+    </>
   );
 }

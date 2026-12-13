@@ -68,6 +68,13 @@ function isPublicRoute(pathname: string): boolean {
   return PUBLIC_ROUTES.some((route) => pathname === route || pathname.startsWith(route));
 }
 
+// Hosts that show the public website at "/" (see rewrites in next.config.ts).
+// Staff use the app host (e.g. app.calvary.co.tz), where "/" stays the ERP.
+function isWebsiteHost(host: string | null): boolean {
+  const hosts = (process.env.WEBSITE_HOSTS ?? 'calvary.co.tz,www.calvary.co.tz').split(',').map((h) => h.trim().toLowerCase());
+  return !!host && hosts.includes(host.toLowerCase().split(':')[0]);
+}
+
 function getClientIP(request: NextRequest): string {
   return (
     request.headers.get('cf-connecting-ip') ||     // Cloudflare real IP
@@ -92,7 +99,16 @@ export async function middleware(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   let user: unknown = null;
-  if (supabaseUrl && supabaseAnonKey) {
+  // The public website (/site, its beacons under /api/public, and the root of
+  // the marketing domain) never needs a staff session, so skip the Supabase
+  // auth round-trip there: it would add latency to every page view and beacon.
+  const isWebsiteRequest =
+    pathname.startsWith('/site') ||
+    pathname.startsWith('/api/public/') ||
+    pathname === '/robots.txt' ||
+    pathname === '/sitemap.xml' ||
+    (pathname === '/' && isWebsiteHost(request.headers.get('host')));
+  if (supabaseUrl && supabaseAnonKey && !isWebsiteRequest) {
     const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
       cookies: {
         getAll() {
