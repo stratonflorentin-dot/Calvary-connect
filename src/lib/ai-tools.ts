@@ -131,6 +131,35 @@ export const AI_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'find_contracts',
+      description: 'Customer contracts: by customer or number, status, or those ending soon. Includes the customer, dates and value.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: str('Customer name or contract number. Optional.'),
+          status: str('Contract status, e.g. active, draft, expired. Optional.'),
+          ending_within_days: { type: 'integer', description: 'Only contracts ending within this many days. Optional.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'driver_scorecard',
+      description: 'Per-driver performance over the last N days: trips, delivered, cancelled, still open, revenue by currency, and the date of their last trip. Use it to compare drivers or find who needs coaching.',
+      parameters: {
+        type: 'object',
+        properties: {
+          days: { type: 'integer', description: 'Look-back window, default 90, max 365.' },
+          query: str('Driver name. Optional.'),
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'low_stock',
       description: 'Spare parts and store items at or below their minimum stock level.',
       parameters: { type: 'object', properties: {} },
@@ -298,7 +327,7 @@ async function findInvoices(ctx: AiToolContext, a: any) {
     .slice(0, 20)
     .map((i: any) => compact({
       id: i.id, number: i.invoice_number, customer: i._customer, status: i.status,
-      amount: i.total_amount, paid: i.amount_paid, currency: i.currency, issued: day(i.issue_date ?? i.created_at), due: day(i.due_date),
+      amount: i.total_amount, paid: i.paid_amount ?? i.amount_paid, currency: i.currency, issued: day(i.issue_date ?? i.created_at), due: day(i.due_date),
     }));
   const owed: Record<string, number> = {};
   for (const i of out) if (!['paid', 'cancelled'].includes(String(i.status))) {
@@ -306,6 +335,62 @@ async function findInvoices(ctx: AiToolContext, a: any) {
     owed[c] = (owed[c] || 0) + (Number(i.amount) || 0) - (Number(i.paid) || 0);
   }
   return { count: out.length, unpaid_total_by_currency: owed, invoices: out };
+}
+
+async function findContracts(ctx: AiToolContext, a: any) {
+  const { data, error } = await ctx.db
+    .from('contracts').select('*, customers:customer_id(company_name)')
+    .order('created_at', { ascending: false }).limit(300);
+  if (error) throw new Error(`contracts: ${error.message}`);
+  const now = Date.now();
+  const within = Number(a.ending_within_days) > 0 ? Number(a.ending_within_days) : null;
+  const out = (data ?? [])
+    .map((c: any) => ({ ...c, _customer: c.customers?.company_name, _days: c.end_date ? Math.ceil((new Date(c.end_date).getTime() - now) / 864e5) : null }))
+    .filter((c: any) => !a.status || String(c.status).toLowerCase() === String(a.status).toLowerCase())
+    .filter((c: any) => within === null || (c._days !== null && c._days >= 0 && c._days <= within))
+    .filter((c: any) => matches(c, a.query, ['contract_number', '_customer', 'title']))
+    .slice(0, 25)
+    .map((c: any) => compact({
+      id: c.id, number: c.contract_number, title: c.title, customer: c._customer, status: c.status,
+      starts: day(c.start_date), ends: day(c.end_date), days_left: c._days ?? undefined,
+      value: c.contract_value ?? c.value ?? c.total_value, currency: c.currency,
+    }));
+  return { count: out.length, contracts: out };
+}
+
+async function driverScorecard(ctx: AiToolContext, a: any) {
+  const days = clamp(a.days, 90, 365);
+  const since = new Date(Date.now() - days * 864e5).toISOString();
+  const [drivers, trips] = await Promise.all([
+    rows(ctx.db, 'user_profiles', (q) => q.eq('role', 'DRIVER').order('name'), 500),
+    rows(ctx.db, 'trips', (q) => q.gte('created_at', since).order('created_at', { ascending: false }), 1000),
+  ]);
+  const done = ['delivered', 'completed', 'closed', 'invoiced', 'paid'];
+  const open = ['pending', 'loading', 'in_transit', 'in transit', 'in_progress', 'active', 'assigned'];
+  const out = drivers
+    .filter((d: any) => String(d.status || '').toLowerCase() !== 'deleted')
+    .filter((d: any) => matches(d, a.query, ['name', 'email']))
+    .map((d: any) => {
+      const mine = trips.filter((t: any) => t.driver_id === d.id);
+      const st = (t: any) => String(t.status || '').toLowerCase();
+      const revenue: Record<string, number> = {};
+      for (const t of mine) if (done.includes(st(t))) {
+        const c = String(t.currency || 'TZS');
+        revenue[c] = (revenue[c] || 0) + (Number(t.sales_amount ?? t.total_amount) || 0);
+      }
+      return compact({
+        name: d.name, status: d.status,
+        trips: mine.length,
+        delivered: mine.filter((t: any) => done.includes(st(t))).length,
+        cancelled: mine.filter((t: any) => st(t) === 'cancelled').length,
+        open: mine.filter((t: any) => open.includes(st(t))).length,
+        revenue_by_currency: Object.keys(revenue).length ? revenue : undefined,
+        last_trip: day(mine[0]?.created_at),
+      });
+    })
+    .sort((x: any, y: any) => (y.trips || 0) - (x.trips || 0))
+    .slice(0, 40);
+  return { window_days: days, drivers_total: drivers.length, trips_in_window: trips.length, drivers: out };
 }
 
 const REQUEST_TABLES: Record<string, { table: string; kind?: EntityKind; numberCol: string[]; who: string[] }> = {
@@ -462,6 +547,8 @@ export async function runAiTool(ctx: AiToolContext, name: string, args: any): Pr
       case 'find_invoices': return await findInvoices(ctx, args);
       case 'find_requests': return await findRequests(ctx, args);
       case 'fuel_summary': return await fuelSummary(ctx, args);
+      case 'find_contracts': return await findContracts(ctx, args);
+      case 'driver_scorecard': return await driverScorecard(ctx, args);
       case 'low_stock': return await lowStock(ctx);
       case 'system_guide': return systemGuide(ctx, args);
       case 'propose_action': return await proposeAction(ctx, args);

@@ -65,7 +65,8 @@ import {
 import { askCompanyAI } from '@/ai/flows/company-chat';
 import { AiActionButtons, type SuggestedAction } from '@/components/dashboard/ai-action-buttons';
 import { AiCore, AiThinking, aiCoreStyles } from '@/components/dashboard/ai-core';
-import { Mic, MicOff, Truck as TruckIcon, Users as UsersIcon, Receipt, FileSearch, Fuel as FuelIcon, Package as PackageIcon, Compass, Route as RouteIcon2 } from 'lucide-react';
+import { FormattedAiReport, LOOKUP_META } from '@/components/dashboard/ai-report-text';
+import { Mic, MicOff } from 'lucide-react';
 import { getMenuByRole } from '@/lib/route-config';
 import { useSupabase } from '@/components/supabase-provider';
 import { vehicleStatusBucket } from '@/lib/fleet/vehicle-status';
@@ -101,87 +102,6 @@ function AiRunMeta({ result }: { result: any }) {
   );
 }
 
-function renderInlineReportText(value: string) {
-  return value.split(/(\*\*[^*]+\*\*)/g).map((part, index) =>
-    part.startsWith('**') && part.endsWith('**')
-      ? <strong key={index}>{part.slice(2, -2)}</strong>
-      : part,
-  );
-}
-
-function FormattedAiReport({ text }: { text: string }) {
-  const lines = text.replace(/\r/g, '').split('\n');
-  const blocks: React.ReactNode[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index].trim();
-    if (!line || /^---+$/.test(line)) { index += 1; continue; }
-
-    if (line.startsWith('|') && index + 1 < lines.length && /^\|?\s*:?-{3,}/.test(lines[index + 1].trim())) {
-      const rows = [line];
-      let tableRowIndex = index + 2;
-      while (tableRowIndex < lines.length && lines[tableRowIndex].trim().startsWith('|')) {
-        rows.push(lines[tableRowIndex].trim());
-        tableRowIndex += 1;
-      }
-      const cells = rows.map((row) => row.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim()));
-      const [header, ...body] = cells;
-      blocks.push(
-        <div key={`table-${index}`} className="my-3 overflow-x-auto rounded-lg border border-border">
-          <table className="w-full min-w-max border-collapse text-left text-xs">
-            <thead className="bg-background/80"><tr>{header.map((cell, cellIndex) => <th key={cellIndex} className="border-b border-border px-3 py-2 font-semibold">{renderInlineReportText(cell)}</th>)}</tr></thead>
-            <tbody>{body.map((row, rowIndex) => <tr key={rowIndex} className="odd:bg-background/30">{header.map((_, cellIndex) => <td key={cellIndex} className="border-b border-border/60 px-3 py-2 align-top">{renderInlineReportText(row[cellIndex] || '—')}</td>)}</tr>)}</tbody>
-          </table>
-        </div>,
-      );
-      index = tableRowIndex;
-      continue;
-    }
-
-    const heading = line.match(/^(#{1,4})\s+(.+)$/);
-    if (heading) {
-      const Heading = heading[1].length <= 2 ? 'h2' : 'h3';
-      blocks.push(<Heading key={`heading-${index}`} className={cn("mt-3 font-bold text-foreground", Heading === 'h2' ? 'text-base' : 'text-sm')}>{renderInlineReportText(heading[2])}</Heading>);
-      index += 1;
-      continue;
-    }
-
-    const listType = /^\s*(?:[-*•]\s+|\d+[.)]\s+)/.test(lines[index]) ? 'list' : null;
-    if (listType) {
-      const items: string[] = [];
-      const ordered = /^\s*\d+[.)]\s+/.test(lines[index]);
-      while (index < lines.length && /^\s*(?:[-*•]\s+|\d+[.)]\s+)/.test(lines[index])) {
-        items.push(lines[index].replace(/^\s*(?:[-*•]\s+|\d+[.)]\s+)/, '').trim());
-        index += 1;
-      }
-      const List = ordered ? 'ol' : 'ul';
-      blocks.push(<List key={`list-${index}`} className={cn("my-2 space-y-1 pl-5", ordered ? 'list-decimal' : 'list-disc')}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineReportText(item)}</li>)}</List>);
-      continue;
-    }
-
-    const paragraph = [line];
-    index += 1;
-    while (index < lines.length && lines[index].trim() && !/^(#{1,4})\s+/.test(lines[index].trim()) && !/^\s*(?:[-*•]\s+|\d+[.)]\s+)/.test(lines[index]) && !(lines[index].trim().startsWith('|') && index + 1 < lines.length && /^\|?\s*:?-{3,}/.test(lines[index + 1].trim()))) {
-      paragraph.push(lines[index].trim());
-      index += 1;
-    }
-    blocks.push(<p key={`paragraph-${index}`} className="my-2">{renderInlineReportText(paragraph.join(' '))}</p>);
-  }
-
-  return <div className="space-y-1 text-[13px] leading-relaxed">{blocks}</div>;
-}
-
-// Icons for the "checked live" chips under each answer.
-const LOOKUP_META: Record<string, { label: string; icon: any }> = {
-  find_trips: { label: 'Trips', icon: RouteIcon2 },
-  find_vehicles: { label: 'Fleet', icon: TruckIcon },
-  find_people: { label: 'People', icon: UsersIcon },
-  find_invoices: { label: 'Invoices', icon: Receipt },
-  find_requests: { label: 'Requests', icon: FileSearch },
-  fuel_summary: { label: 'Fuel', icon: FuelIcon },
-  low_stock: { label: 'Stock', icon: PackageIcon },
-  system_guide: { label: 'System guide', icon: Compass },
-};
 
 // Quick questions that fit each role's daily work.
 const ROLE_PROMPTS: Record<string, string[]> = {
@@ -351,7 +271,7 @@ function AIAnalysisDashboard() {
   const recentReports = reports.slice(0, 6);
 
   // Chat State
-  const WELCOME_MESSAGE = { role: 'ai' as const, text: "Welcome to Calvary Command Center AI. I have fully indexed our fleet logs, active transit pipelines, and financial reports. Ask me to run operational audits, summarize profitability, or outline logistics strategies." };
+  const WELCOME_MESSAGE = { role: 'ai' as const, text: "Hi, I'm Calvary AI. Ask me about trips, trucks, drivers, invoices, fuel, stock or approvals, and I'll look up the live records. I can also show you where things are in the system, and prepare approvals for you to confirm. Type, or tap the mic to speak in English or Swahili." };
   const [messages, setMessages] = useState<Array<{ role: 'user' | 'ai'; text: string; provider?: string; generatedAt?: string; source?: string; dataHealth?: any; error?: boolean; actions?: SuggestedAction[]; lookedUp?: string[] }>>([WELCOME_MESSAGE]);
   const [inputVal, setInputVal] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
@@ -682,22 +602,27 @@ function AIAnalysisDashboard() {
     return () => { mounted = false; };
   }, []);
 
+  // Signals worth asking the AI about. Each one is a fact from the data on
+  // this screen plus the question to ask; the AI then looks up the details.
   const aiInsights = useMemo(() => {
-    const insights: string[] = [];
-    if (fleetUtilization < 50 && vehicles.length > 0) {
-      insights.push(`Fleet utilization is suboptimal at ${fleetUtilization.toFixed(1)}%. Recommend consolidating route loads.`);
+    const out: { text: string; ask: string }[] = [];
+    const usd = trips.some((t: any) => (t.currency || "TZS") !== "TZS");
+    if (vehicles.length > 0 && activeTrips.length === 0) {
+      out.push({ text: `None of the ${vehicles.length} vehicles is on an active trip right now.`, ask: "Which trucks are free, and are any trips waiting for a truck or driver?" });
+    } else if (vehicles.length > 0 && fleetUtilization < 50) {
+      out.push({ text: `${inUseVehicles} of ${vehicles.length} vehicles are in use (${fleetUtilization.toFixed(0)}%).`, ask: "Which trucks are idle, and which pending trips could they take?" });
     }
-    if (netProfit < 0) {
-      insights.push(`Negative margins detected. Analyze cargo rates vs. driver allowances.`);
+    if (totalExpenses > 0 && totalRevenue === 0) {
+      out.push({ text: "Expenses are recorded but no delivered TZS trips yet.", ask: usd ? "Compare revenue and expenses this month per currency, and tell me if delivered trips are missing invoices." : "Why do we have expenses but no revenue recorded? Are delivered trips missing invoices?" });
+    } else if (netProfit < 0) {
+      out.push({ text: "TZS costs are above TZS trip revenue.", ask: "Break down this month's costs vs revenue per currency. Where is the money going?" });
     }
-    if (profitMargin > 20) {
-      insights.push(`High yield corridor activity: profit margin is ${profitMargin.toFixed(1)}%. Consider scaling fleet allocation.`);
+    if ((businessMetrics?.expiringContracts ?? 0) > 0) {
+      out.push({ text: `${businessMetrics.expiringContracts} contract(s) end within 30 days.`, ask: "Which contracts end soon, and what does each customer owe us?" });
     }
-    if (insights.length === 0) {
-      insights.push("Operations are well-optimized. Fleet utilization and cost efficiency are trending normal.");
-    }
-    return insights;
-  }, [fleetUtilization, vehicles.length, netProfit, profitMargin]);
+    out.push({ text: "Get the most important things to act on this week.", ask: "What are the five most important things I should act on this week?" });
+    return out;
+  }, [vehicles.length, activeTrips.length, fleetUtilization, inUseVehicles, totalExpenses, totalRevenue, netProfit, trips, businessMetrics]);
 
   // Compute forecast series using sliders and a simple compound growth model
   const computeForecastSeries = () => {
@@ -737,149 +662,39 @@ function AIAnalysisDashboard() {
   }
 
   return (
-    <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      {/* Top Banner */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-gradient-to-r from-primary via-[#0089c2] to-[#002d5c] text-white p-6 rounded-2xl shadow-lg relative overflow-hidden">
-        {/* Decorative background elements */}
-        <div className="absolute top-0 right-0 -mt-4 -mr-4 w-32 h-32 bg-white/10 rounded-full blur-2xl"></div>
-        <div className="absolute bottom-0 left-10 -mb-4 w-24 h-24 bg-primary/20 rounded-full blur-xl"></div>
-
-        <div className="relative z-10">
-          <div className="flex items-center gap-2 mb-2">
-            <Badge variant="outline" className="border-white/30 bg-white/10 text-white px-3 py-1 font-bold text-xs uppercase tracking-widest backdrop-blur-sm">
-              Active Intelligence Mode
-            </Badge>
-            <div className="size-2 bg-green-400 rounded-full animate-pulse shadow-[0_0_8px_rgba(74,222,128,0.8)]" />
-          </div>
-          <h2 className="text-2xl font-bold tracking-tight text-white">
-            Command Terminal
-          </h2>
-        </div>
-        <div className="relative z-10">
-          <Button
-            variant="outline"
-            className="border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white backdrop-blur-sm transition-all"
-            onClick={() => setMessages([
-              { role: 'ai', text: "Terminal reset. AI agent stands ready to analyze corporate data." }
-            ])}
-          >
-            <RefreshCw className="mr-2 size-4" /> Clear Terminal
-          </Button>
-        </div>
-      </div>
-
-      {/* Metrics grid */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-4">
-        <StatCard
-          title="Total Fleet"
-          value={vehicles.length}
-          icon={Truck}
-          color="text-blue-600"
-          bgColor="bg-blue-100"
-        />
-        <StatCard
-          title="Active Trips"
-          value={activeTrips.length}
-          icon={Navigation}
-          color="text-emerald-600"
-          bgColor="bg-emerald-100"
-        />
-        <StatCard
-          title="Monthly Revenue"
-          value={format(totalRevenue)}
-          icon={DollarSign}
-          color="text-emerald-600"
-          bgColor="bg-emerald-100"
-        />
-        <StatCard
-          title="Fleet Utilization"
-          value={`${fleetUtilization.toFixed(1)}%`}
-          icon={TrendingUp}
-          color={fleetUtilization > 60 ? "text-emerald-600" : "text-amber-600"}
-          bgColor={fleetUtilization > 60 ? "bg-emerald-100" : "bg-amber-100"}
-        />
-        <StatCard
-          title="Cross-Border"
-          value={crossBorderTrips}
-          icon={Globe}
-          color="text-indigo-600"
-          bgColor="bg-indigo-100"
-        />
-        <StatCard
-          title="Cold Chain"
-          value={coldChainTrips}
-          icon={Thermometer}
-          color="text-cyan-600"
-          bgColor="bg-cyan-100"
-        />
-        <StatCard
-          title="Cost Per Trip"
-          value={format(costPerTrip)}
-          icon={Calculator}
-          color="text-orange-600"
-          bgColor="bg-orange-100"
-        />
-        <StatCard
-          title="Net Profit"
-          value={format(netProfit)}
-          icon={DollarSign}
-          color={netProfit >= 0 ? "text-emerald-600" : "text-red-600"}
-          bgColor={netProfit >= 0 ? "bg-emerald-100" : "bg-red-100"}
-        />
-        <StatCard
-          title="Fuel Spend"
-          value={format(businessMetrics?.totalFuelCost || 0)}
-          icon={Thermometer}
-          color="text-rose-600"
-          bgColor="bg-rose-100"
-        />
-        <StatCard
-          title="Maintenance Cost"
-          value={format(businessMetrics?.totalMaintenanceCost || 0)}
-          icon={Activity}
-          color="text-orange-600"
-          bgColor="bg-orange-100"
-        />
-        <StatCard
-          title="Active Contracts"
-          value={businessMetrics?.activeContracts ?? 0}
-          icon={Globe}
-          color="text-indigo-600"
-          bgColor="bg-indigo-100"
-        />
-        <StatCard
-          title="Expiring Contracts"
-          value={businessMetrics?.expiringContracts ?? 0}
-          icon={Thermometer}
-          color="text-amber-600"
-          bgColor="bg-amber-100"
-        />
-      </div>
-
-      {/* Main Console Split Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-        {/* Left Column: Metrics & Analytics */}
-        <div className="lg:col-span-3 space-y-6">
+    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      {/* Main layout: the AI chat leads; analysis tools sit beside it */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
+        {/* Analysis tools */}
+        <div className="space-y-6 xl:col-span-2">
           {/* AI Strategic Insights */}
           <Card className="bg-card shadow-sm border-border">
             <CardHeader className="bg-muted/30 border-b pb-4">
               <CardTitle className="text-base font-semibold flex items-center gap-2">
-                <Sparkles className="size-5 text-primary animate-pulse" />
-                Strategic Insights
+                <Sparkles className="size-5 text-primary" />
+                Worth asking about
               </CardTitle>
             </CardHeader>
             <CardContent className="pt-6">
               <div className="space-y-3">
                 {aiInsights.map((insight, i) => (
-                  <div
+                  <motion.button
                     key={i}
-                    className="flex items-start gap-3 p-4 rounded-xl bg-muted/50 border border-border hover:bg-muted/80 transition-all duration-300"
+                    type="button"
+                    onClick={() => void handleSend(null, insight.ask)}
+                    disabled={aiLoading}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: i * 0.06 }}
+                    whileHover={{ x: 2 }}
+                    className="group flex w-full items-center gap-3 rounded-xl border border-border bg-muted/40 p-3.5 text-left transition-colors hover:border-primary/40 hover:bg-muted/70 disabled:opacity-60"
                   >
-                    <div className="size-8 rounded-lg flex items-center justify-center shrink-0 bg-primary/10 text-primary">
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                       <Activity className="size-4" />
-                    </div>
-                    <p className="text-sm text-foreground leading-relaxed font-medium">{insight}</p>
-                  </div>
+                    </span>
+                    <span className="min-w-0 flex-1 text-sm font-medium text-foreground">{insight.text}</span>
+                    <span className="shrink-0 text-[11px] font-semibold text-primary opacity-70 group-hover:opacity-100">Ask AI →</span>
+                  </motion.button>
                 ))}
 
                 {/* Forecast controls */}
@@ -1422,9 +1237,9 @@ function AIAnalysisDashboard() {
           </Card>
         </div>
 
-        {/* Right Column: Interactive AI Terminal Chat */}
-        <div className="lg:col-span-2">
-          <Card className="h-[580px] bg-card border-border shadow-md flex flex-col overflow-hidden rounded-2xl">
+        {/* The AI chat */}
+        <div className="order-first xl:order-first xl:col-span-3 xl:sticky xl:top-4 xl:self-start">
+          <Card className="flex h-[calc(100dvh-140px)] min-h-[560px] max-h-[920px] flex-col overflow-hidden rounded-2xl border-border bg-card shadow-md">
             <CardHeader className={cn("border-b py-3 flex flex-row items-center justify-between gap-2", aiCoreStyles.console)}>
               <div className="relative z-10 flex items-center gap-3 min-w-0">
                 <AiCore state={coreState} size={42} />
@@ -1615,6 +1430,98 @@ function AIAnalysisDashboard() {
           </Card>
         </div>
       </div>
+
+      {/* Live numbers */}
+      <section>
+      <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">Live numbers</h3>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
+        <StatCard
+          title="Total Fleet"
+          value={vehicles.length}
+          icon={Truck}
+          color="text-blue-600"
+          bgColor="bg-blue-100"
+        />
+        <StatCard
+          title="Active Trips"
+          value={activeTrips.length}
+          icon={Navigation}
+          color="text-emerald-600"
+          bgColor="bg-emerald-100"
+        />
+        <StatCard
+          title="Monthly Revenue"
+          value={format(totalRevenue)}
+          icon={DollarSign}
+          color="text-emerald-600"
+          bgColor="bg-emerald-100"
+        />
+        <StatCard
+          title="Fleet Utilization"
+          value={`${fleetUtilization.toFixed(1)}%`}
+          icon={TrendingUp}
+          color={fleetUtilization > 60 ? "text-emerald-600" : "text-amber-600"}
+          bgColor={fleetUtilization > 60 ? "bg-emerald-100" : "bg-amber-100"}
+        />
+        <StatCard
+          title="Cross-Border"
+          value={crossBorderTrips}
+          icon={Globe}
+          color="text-indigo-600"
+          bgColor="bg-indigo-100"
+        />
+        <StatCard
+          title="Cold Chain"
+          value={coldChainTrips}
+          icon={Thermometer}
+          color="text-cyan-600"
+          bgColor="bg-cyan-100"
+        />
+        <StatCard
+          title="Cost Per Trip"
+          value={format(costPerTrip)}
+          icon={Calculator}
+          color="text-orange-600"
+          bgColor="bg-orange-100"
+        />
+        <StatCard
+          title="Net Profit"
+          value={format(netProfit)}
+          icon={DollarSign}
+          color={netProfit >= 0 ? "text-emerald-600" : "text-red-600"}
+          bgColor={netProfit >= 0 ? "bg-emerald-100" : "bg-red-100"}
+        />
+        <StatCard
+          title="Fuel Spend"
+          value={format(businessMetrics?.totalFuelCost || 0)}
+          icon={Thermometer}
+          color="text-rose-600"
+          bgColor="bg-rose-100"
+        />
+        <StatCard
+          title="Maintenance Cost"
+          value={format(businessMetrics?.totalMaintenanceCost || 0)}
+          icon={Activity}
+          color="text-orange-600"
+          bgColor="bg-orange-100"
+        />
+        <StatCard
+          title="Active Contracts"
+          value={businessMetrics?.activeContracts ?? 0}
+          icon={Globe}
+          color="text-indigo-600"
+          bgColor="bg-indigo-100"
+        />
+        <StatCard
+          title="Expiring Contracts"
+          value={businessMetrics?.expiringContracts ?? 0}
+          icon={Thermometer}
+          color="text-amber-600"
+          bgColor="bg-amber-100"
+        />
+      </div>
+      </section>
+
     </div>
   );
 }

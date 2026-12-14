@@ -1,57 +1,72 @@
 "use client";
 
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
+import { motion } from "framer-motion";
+import { Activity, RefreshCw, Loader2, MessageSquare, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Activity, RefreshCw, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AGENT_METADATA } from "@/lib/ai-agents/metadata";
-import { useAiAgentActivity } from "@/hooks/data/use-ai-agent-activity";
+import type { AgentActivityItem } from "@/hooks/data/use-ai-agent-activity";
+import { AGENT_ICONS, CATEGORY_ACCENT } from "./agent-ui";
 
-const agentNameById = new Map(AGENT_METADATA.map((a) => [a.id, a.name]));
+const agentById = new Map(AGENT_METADATA.map((a) => [a.id, a]));
 
-export function ActivityFeed() {
-  const { items, loading, error, refresh } = useAiAgentActivity();
+function plain(text: string) {
+  return text.replace(/\|/g, " ").replace(/[#*_`>]/g, "").replace(/-{3,}/g, " ").replace(/\s+/g, " ").trim();
+}
 
+function ago(iso: string) {
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+export function ActivityFeed({ items, loading, error, onRefresh }: {
+  items: AgentActivityItem[];
+  loading: boolean;
+  error: string | null;
+  onRefresh: () => void;
+}) {
   return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between pb-3">
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Activity className="size-5 text-muted-foreground" />
-          Agent Activity
-        </CardTitle>
-        <Button size="sm" variant="ghost" onClick={refresh} disabled={loading}>
+    <section className="rounded-2xl border border-border bg-card">
+      <header className="flex items-center justify-between border-b border-border px-4 py-3">
+        <h2 className="flex items-center gap-2 text-sm font-semibold"><Activity className="size-4 text-primary" /> Agent activity</h2>
+        <Button size="sm" variant="ghost" onClick={onRefresh} disabled={loading} aria-label="Refresh activity">
           {loading ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
         </Button>
-      </CardHeader>
-      <CardContent>
-        {error && <p className="text-xs text-destructive mb-2">{error}</p>}
-        {!loading && items.length === 0 && (
-          <p className="text-xs text-muted-foreground">No agent activity yet — run an agent or start a chat.</p>
+      </header>
+      <div className="max-h-[640px] overflow-y-auto p-4">
+        {error && <p className="mb-2 text-xs text-destructive">{error}</p>}
+        {!loading && items.length === 0 && !error && (
+          <p className="text-xs text-muted-foreground">Nothing yet. Run an agent or start a chat, and its findings will appear here.</p>
         )}
-        <div className="space-y-2 max-h-[420px] overflow-y-auto">
-          {items.map((item) => (
-            <div
-              key={`${item.kind}-${item.id}`}
-              className={cn(
-                "text-xs rounded-lg border p-3",
-                item.status === "error" ? "bg-destructive/10 border-destructive/30" : "bg-muted/40 border-border",
-              )}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-semibold">{agentNameById.get(item.agentId) || item.agentId}</span>
-                <Badge variant="outline" className="text-[9px] uppercase">
-                  {item.kind}
-                </Badge>
-              </div>
-              <p className="text-muted-foreground line-clamp-3">{item.text}</p>
-              <p className="text-[10px] text-muted-foreground mt-1">
-                {new Date(item.createdAt).toLocaleString()}
-              </p>
-            </div>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
+        <ol className="relative space-y-4 border-l border-border pl-5">
+          {items.map((item, i) => {
+            const agent = agentById.get(item.agentId);
+            const Icon = agent ? AGENT_ICONS[agent.icon] : Activity;
+            const color = agent ? CATEGORY_ACCENT[agent.category].color : "hsl(var(--muted-foreground))";
+            return (
+              <motion.li key={`${item.kind}-${item.id}`} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: Math.min(i, 10) * 0.03 }} className="relative">
+                <span className="absolute -left-[30px] top-0.5 grid size-5 place-items-center rounded-full ring-4 ring-card"
+                  style={{ background: `color-mix(in srgb, ${color} 18%, hsl(var(--card)))`, color }}>
+                  <Icon className="size-3" />
+                </span>
+                <div className="flex items-center gap-1.5 text-[12px]">
+                  <span className="font-semibold text-foreground">{agent?.name || item.agentId}</span>
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground">
+                    {item.kind === "run" ? <Play className="size-2.5" /> : <MessageSquare className="size-2.5" />}
+                    {item.kind === "run" ? "ran" : "replied"} · {ago(item.createdAt)}
+                  </span>
+                </div>
+                <p className={cn("mt-0.5 line-clamp-3 text-[12px] leading-snug", item.status === "error" ? "text-destructive" : "text-muted-foreground")}>
+                  {plain(item.text)}
+                </p>
+              </motion.li>
+            );
+          })}
+        </ol>
+      </div>
+    </section>
   );
 }

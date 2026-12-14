@@ -14,8 +14,8 @@ export default function AiInsightsPage() {
     <PageShell width="wide">
       <PageHeader
         eyebrow="Intelligence"
-        title="AI Fleet Analyst"
-        subtitle="AI-powered analysis with full database access — ask anything about your fleet"
+        title="Ask the Company AI"
+        subtitle="Ask anything about the company, typed or spoken, in English or Swahili. It reads live records and asks before changing anything."
         icon={Sparkles}
       />
       <AIAnalysisDashboard />

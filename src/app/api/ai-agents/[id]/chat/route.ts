@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAgentAccess, authErrorResponse } from '@/lib/ai-agents/auth';
 import { getAgentById } from '@/lib/ai-agents/roster';
-import { getFleetContext } from '@/lib/ai-database-context';
-import { generateAI } from '@/lib/ai-provider';
+import { cleanPages } from '@/lib/company-brain';
+
+export const maxDuration = 120;
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -54,16 +55,19 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   try {
-    const { admin, userId } = await requireAgentAccess(request);
+    const { admin, userId, profile, dataClient } = await requireAgentAccess(request);
     const agent = getAgentById(id);
     if (!agent) {
       return NextResponse.json({ error: 'Unknown agent' }, { status: 404 });
     }
 
     const body = await request.json().catch(() => ({}));
-    const message: string = body?.message;
-    if (!message || typeof message !== 'string') {
+    const message: string = typeof body?.message === 'string' ? body.message.trim() : '';
+    if (!message) {
       return NextResponse.json({ error: 'message is required' }, { status: 400 });
+    }
+    if (message.length > 4000) {
+      return NextResponse.json({ error: 'Keep the message under 4,000 characters.' }, { status: 413 });
     }
 
     const { data: priorMessages } = await admin
@@ -72,34 +76,25 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       .eq('agent_id', agent.id)
       .eq('user_id', userId)
       .order('created_at', { ascending: false })
-      .limit(20);
-    const history = (priorMessages || []).slice().reverse();
+      .limit(12);
+    const history = (priorMessages || []).slice().reverse().map((h: any) => ({
+      role: (h.role === 'assistant' ? 'model' : 'user') as 'model' | 'user',
+      text: String(h.content || ''),
+    }));
 
     await admin.from('ai_agent_messages').insert({ agent_id: agent.id, user_id: userId, role: 'user', content: message });
 
-    const context = await getFleetContext();
-    const system = agent.chatSystemPrompt(context);
-    const formattedHistory = history.map((h: any) => ({
-      role: h.role === 'assistant' ? 'model' : 'user',
-      content: [{ text: h.content }],
-    }));
-
-    let reply: string;
+    let answer;
     try {
-      const result = await generateAI({ system, messages: [...formattedHistory, { role: 'user', content: [{ text: message }] }] });
-      reply = result.text.trim();
+      answer = await agent.chat({ db: dataClient, profile, pages: cleanPages(body?.pages) }, history, message);
     } catch (err: any) {
       console.error(`Agent ${agent.id} chat failed:`, err);
-      if (process.env.NODE_ENV !== 'production') {
-        reply = 'Mock response — AI provider unavailable in this environment.';
-      } else {
-        return NextResponse.json({ error: err?.message || 'AI provider error' }, { status: 502 });
-      }
+      return NextResponse.json({ error: 'The AI is busy or unavailable right now. Try again in a minute.' }, { status: 502 });
     }
 
-    await admin.from('ai_agent_messages').insert({ agent_id: agent.id, user_id: userId, role: 'assistant', content: reply });
+    await admin.from('ai_agent_messages').insert({ agent_id: agent.id, user_id: userId, role: 'assistant', content: answer.text });
 
-    return NextResponse.json({ reply });
+    return NextResponse.json({ reply: answer.text, actions: answer.actions, lookedUp: answer.lookedUp, provider: answer.provider });
   } catch (err: any) {
     const { status, body } = authErrorResponse(err);
     return NextResponse.json(body, { status });
