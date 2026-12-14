@@ -212,13 +212,46 @@ function AIAnalysisDashboard() {
   const stopSpeaking = () => {
     audioRef.current?.pause();
     audioRef.current = null;
+    if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
     setSpeakingId(null);
+  };
+
+  // Free fallback voice: the device's own speech engine. Picks a Swahili
+  // voice when the answer is in Swahili and the device has one. Long answers
+  // are spoken sentence by sentence (some browsers stop long utterances).
+  const browserSpeak = (index: number, text: string, lang: string) => {
+    const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
+    if (!synth) throw new Error('This browser cannot speak.');
+    const clean = text
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/^\|?\s*-{3,}.*$/gm, ' ')
+      .replace(/[#*_`>|]/g, ' ')
+      .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 2500);
+    const voices = synth.getVoices();
+    const wantSw = lang.startsWith('sw');
+    const voice =
+      voices.find((v) => (wantSw ? /^sw/i.test(v.lang) : /^en-(GB|US|KE|TZ)/i.test(v.lang)) && /natural|google|online/i.test(v.name)) ||
+      voices.find((v) => (wantSw ? /^sw/i.test(v.lang) : /^en/i.test(v.lang)));
+    const parts = clean.match(/[^.!?]+[.!?]*/g) ?? [clean];
+    synth.cancel();
+    setSpeakingId(index);
+    parts.forEach((part, n) => {
+      const u = new SpeechSynthesisUtterance(part.trim());
+      if (voice) u.voice = voice;
+      u.lang = voice?.lang || (wantSw ? 'sw-TZ' : 'en-US');
+      u.rate = 1.02;
+      if (n === parts.length - 1) u.onend = () => setSpeakingId((cur) => (cur === index ? null : cur));
+      synth.speak(u);
+    });
   };
 
   // Stop playback when leaving the dashboard so audio doesn't linger.
   useEffect(() => () => stopSpeaking(), []);
 
-  const speak = async (index: number, text: string) => {
+  const speak = async (index: number, text: string, lang = '') => {
     if (speakingId === index) {
       stopSpeaking();
       return;
@@ -229,10 +262,15 @@ function AIAnalysisDashboard() {
       const resp = await fetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await getAiAccessToken()}` },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, lang }),
       });
       if (!resp.ok) {
         const data = await resp.json().catch(() => null);
+        // No server voice right now: speak with the device's free voice.
+        if (data?.fallback === 'browser') {
+          browserSpeak(index, text, lang);
+          return;
+        }
         throw new Error(data?.error || 'Voice unavailable');
       }
       const blob = await resp.blob();
@@ -333,37 +371,66 @@ function AIAnalysisDashboard() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, aiLoading]);
 
-  // ── Voice input (browser speech recognition, English or Swahili) ───────
+  // ── Voice input: record a clip, Whisper (Groq) writes it down, the AI
+  // answers, and the answer is read out. English or Swahili. ─────────────
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [voiceLang, setVoiceLang] = useState<'en-US' | 'sw-TZ'>('en-US');
-  const recognitionRef = useRef<any>(null);
-  const speechSupported = typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
-  const toggleListening = () => {
-    if (listening) { recognitionRef.current?.stop(); return; }
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) return;
-    const rec = new SR();
-    rec.lang = voiceLang;
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.onresult = (ev: any) => {
-      const text = Array.from(ev.results).map((r: any) => r[0]?.transcript ?? '').join(' ');
-      setInputVal(text);
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
-  };
-  useEffect(() => () => recognitionRef.current?.abort?.(), []);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const autoSpeakRef = useRef(false);
+  const [speechSupported, setSpeechSupported] = useState(false);
+  useEffect(() => { setSpeechSupported(!!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined'); }, []);
 
-  const coreState = listening ? 'listening' : aiLoading ? 'thinking' : speakingId !== null ? 'speaking' : 'idle';
+  const toggleListening = async () => {
+    if (listening) { recorderRef.current?.stop(); return; }
+    setVoiceError(null);
+    stopSpeaking();
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setVoiceError('Microphone access was blocked. Allow the microphone for this site and try again.');
+      return;
+    }
+    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks: BlobPart[] = [];
+    rec.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      setListening(false);
+      const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+      if (blob.size < 1500) return; // a tap, not a question
+      setTranscribing(true);
+      try {
+        const fd = new FormData();
+        fd.append('audio', blob, 'question');
+        fd.append('lang', voiceLang.slice(0, 2));
+        const resp = await fetch('/api/ai/transcribe', { method: 'POST', headers: { Authorization: `Bearer ${await getAiAccessToken()}` }, body: fd });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data?.error || 'Could not understand the recording.');
+        autoSpeakRef.current = true; // spoken question → spoken answer
+        await handleSend(null, data.text);
+      } catch (err: any) {
+        setVoiceError(err.message || 'Voice input failed.');
+      } finally {
+        setTranscribing(false);
+      }
+    };
+    recorderRef.current = rec;
+    rec.start();
+    setListening(true);
+    // Safety stop after 60 seconds.
+    setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 60_000);
+  };
+  useEffect(() => () => { if (recorderRef.current?.state === 'recording') recorderRef.current.stop(); }, []);
+
+  const coreState = listening ? 'listening' : aiLoading || transcribing ? 'thinking' : speakingId !== null ? 'speaking' : 'idle';
   const rolePrompts = ROLE_PROMPTS[String(myRole || '').toUpperCase()] ?? null;
 
   const handleSend = async (e: React.FormEvent | null, preset?: string) => {
     e?.preventDefault();
-    if (listening) recognitionRef.current?.stop();
+    if (listening) recorderRef.current?.stop();
     const userMsg = (preset ?? inputVal).trim();
     if (!userMsg || aiLoading) return;
     setMessages(prev => [...prev, { role: 'user', text: userMsg }]);
@@ -386,7 +453,13 @@ function AIAnalysisDashboard() {
       if (!resp.ok) throw new Error(data?.error || 'AI request failed. Try again.');
       const answer = data?.text || 'No response from AI.';
       setMessages(prev => [...prev, { role: 'ai', text: answer, provider: data.provider, generatedAt: data.generatedAt, source: data.source || 'current company and fleet data', dataHealth: data.dataHealth, actions: data.actions, lookedUp: data.lookedUp }]);
+      // Asked by voice: read the answer out (index = old list + question + answer).
+      if (autoSpeakRef.current) {
+        autoSpeakRef.current = false;
+        void speak(messages.length + 1, answer, voiceLang);
+      }
     } catch (err: any) {
+      autoSpeakRef.current = false;
       setMessages(prev => [...prev, { role: 'ai', text: err.message || 'AI request failed. Try again.', error: true }]);
     } finally {
       setAiLoading(false);
@@ -1359,7 +1432,7 @@ function AIAnalysisDashboard() {
                   <CardTitle className="text-sm font-bold tracking-wide text-white">Calvary AI</CardTitle>
                   <p className="flex items-center gap-1.5 text-[11px] text-white/70">
                     <span className={cn(aiCoreStyles.dot, aiLoading && aiCoreStyles.dotBusy, listening && aiCoreStyles.dotListen)} />
-                    {listening ? 'Listening…' : aiLoading ? 'Thinking with live company data' : speakingId !== null ? 'Speaking' : 'Online · reads live records · asks before changing anything'}
+                    {listening ? 'Listening… tap the mic again when you finish' : transcribing ? 'Writing down what you said…' : aiLoading ? 'Thinking with live company data' : speakingId !== null ? 'Speaking' : 'Online · reads live records · asks before changing anything'}
                   </p>
                 </div>
               </div>
@@ -1441,7 +1514,7 @@ function AIAnalysisDashboard() {
                       <button
                         type="button"
                         onClick={() => speak(index, msg.text)}
-                        title={speakingId === index ? 'Stop voice' : 'Listen (ElevenLabs voice: Mino)'}
+                        title={speakingId === index ? 'Stop voice' : 'Read this answer aloud'}
                         className={cn(
                           "mt-2 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors",
                           speakingId === index
@@ -1499,7 +1572,7 @@ function AIAnalysisDashboard() {
                   <Input
                     value={inputVal}
                     onChange={(e) => setInputVal(e.target.value)}
-                    placeholder={listening ? (voiceLang === 'sw-TZ' ? 'Ninasikiliza… ongea sasa' : 'Listening… speak now') : 'Ask about a truck, trip, invoice, request… or how to do something'}
+                    placeholder={listening ? (voiceLang === 'sw-TZ' ? 'Ninasikiliza… bonyeza tena ukimaliza' : 'Listening… tap the mic again when done') : transcribing ? 'Writing down what you said…' : 'Ask about a truck, trip, invoice, request… or how to do something'}
                     className={cn("bg-background border-border text-foreground h-11 focus-visible:ring-primary rounded-xl", speechSupported && "pr-[5.5rem]", listening && "ring-2 ring-[hsl(var(--chart-8))]")}
                     disabled={aiLoading}
                   />
@@ -1516,7 +1589,7 @@ function AIAnalysisDashboard() {
                       <motion.button
                         type="button"
                         onClick={toggleListening}
-                        disabled={aiLoading}
+                        disabled={aiLoading || transcribing}
                         whileTap={{ scale: 0.9 }}
                         title={listening ? 'Stop listening' : 'Speak your question'}
                         aria-pressed={listening}
