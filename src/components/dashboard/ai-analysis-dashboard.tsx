@@ -63,6 +63,8 @@ import {
   Bar,
 } from 'recharts';
 import { askCompanyAI } from '@/ai/flows/company-chat';
+import { AiActionButtons, type SuggestedAction } from '@/components/dashboard/ai-action-buttons';
+import { getMenuByRole } from '@/lib/route-config';
 import { useSupabase } from '@/components/supabase-provider';
 import { vehicleStatusBucket } from '@/lib/fleet/vehicle-status';
 import { supabase } from '@/lib/supabase';
@@ -170,6 +172,12 @@ function FormattedAiReport({ text }: { text: string }) {
 function AIAnalysisDashboard() {
   const { format } = useCurrency();
   const { user } = useSupabase();
+  const { role: myRole } = useRole();
+  // Pages this user can open, so the AI can point to the right one.
+  const myPages = useMemo(
+    () => getMenuByRole(myRole as any, false, {}, user?.email).map((r) => ({ label: r.label, path: r.path, category: r.category })),
+    [myRole, user?.email],
+  );
 
   // ── Voice playback (ElevenLabs "Mino") ──────────────────────────────────
   const [speakingId, setSpeakingId] = useState<number | null>(null);
@@ -281,7 +289,7 @@ function AIAnalysisDashboard() {
 
   // Chat State
   const WELCOME_MESSAGE = { role: 'ai' as const, text: "Welcome to Calvary Command Center AI. I have fully indexed our fleet logs, active transit pipelines, and financial reports. Ask me to run operational audits, summarize profitability, or outline logistics strategies." };
-  const [messages, setMessages] = useState<Array<{ role: 'user' | 'ai'; text: string; provider?: string; generatedAt?: string; source?: string; dataHealth?: any; error?: boolean }>>([WELCOME_MESSAGE]);
+  const [messages, setMessages] = useState<Array<{ role: 'user' | 'ai'; text: string; provider?: string; generatedAt?: string; source?: string; dataHealth?: any; error?: boolean; actions?: SuggestedAction[]; lookedUp?: string[] }>>([WELCOME_MESSAGE]);
   const [inputVal, setInputVal] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [dbContext, setDbContext] = useState<any | null>(null);
@@ -318,13 +326,13 @@ function AIAnalysisDashboard() {
       const resp = await fetch('/api/ai/ask-company', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await getAiAccessToken()}` },
-        body: JSON.stringify({ message: userMsg, history }),
+        body: JSON.stringify({ message: userMsg, history, pages: myPages }),
       });
 
       const data = await resp.json();
       if (!resp.ok) throw new Error(data?.error || 'AI request failed. Try again.');
       const answer = data?.text || 'No response from AI.';
-      setMessages(prev => [...prev, { role: 'ai', text: answer, provider: data.provider, generatedAt: data.generatedAt, source: data.source || 'current company and fleet data', dataHealth: data.dataHealth }]);
+      setMessages(prev => [...prev, { role: 'ai', text: answer, provider: data.provider, generatedAt: data.generatedAt, source: data.source || 'current company and fleet data', dataHealth: data.dataHealth, actions: data.actions, lookedUp: data.lookedUp }]);
     } catch (err: any) {
       setMessages(prev => [...prev, { role: 'ai', text: err.message || 'AI request failed. Try again.', error: true }]);
     } finally {
@@ -347,8 +355,8 @@ function AIAnalysisDashboard() {
       const history = messages.slice(1).map((m) => ({ role: m.role === 'ai' ? 'model' : 'user', text: m.text }));
       const promptContext = `Scenario: trips=${monthlyTrips}, avgRate=${avgRate}, costRatio=${costRatio}, growth=${growthRate}, horizon=${horizon}`;
       const msg = `${userMsg}\n\n${promptContext}`;
-      const answer = await askCompanyAI(msg, await getAiAccessToken(), history);
-      setMessages(prev => [...prev, { role: 'ai', text: answer.text, provider: answer.provider, generatedAt: answer.generatedAt, source: answer.source || 'current company and fleet data', dataHealth: answer.dataHealth }]);
+      const answer = await askCompanyAI(msg, await getAiAccessToken(), history, myPages);
+      setMessages(prev => [...prev, { role: 'ai', text: answer.text, provider: answer.provider, generatedAt: answer.generatedAt, source: answer.source || 'current company and fleet data', dataHealth: answer.dataHealth, actions: answer.actions, lookedUp: answer.lookedUp }]);
     } catch (err: any) {
       setMessages(prev => [...prev, { role: 'ai', text: err.message || 'AI request failed. Try again.', error: true }]);
     } finally {
@@ -1341,9 +1349,12 @@ function AIAnalysisDashboard() {
                     ) : (
                       <div className="whitespace-pre-line text-[13px]">{msg.text}</div>
                     )}
+                    {msg.role === 'ai' && msg.actions && msg.actions.length > 0 && (
+                      <AiActionButtons actions={msg.actions} actorId={user?.id ?? ''} actorRole={myRole} />
+                    )}
                     {msg.role === 'ai' && msg.generatedAt && (
                       <p className="mt-3 border-t border-border/70 pt-2 text-[10px] text-muted-foreground">
-                        {[msg.provider ? `AI via ${msg.provider}` : 'AI analysis', msg.source, summarizeDataHealth(msg.dataHealth), new Date(msg.generatedAt).toLocaleString()].filter(Boolean).join(' · ')}
+                        {[msg.provider ? `AI via ${msg.provider}` : 'AI analysis', msg.lookedUp?.length ? `checked live: ${[...new Set(msg.lookedUp.map((t) => t.replace(/_/g, ' ')))].join(', ')}` : null, msg.source, summarizeDataHealth(msg.dataHealth), new Date(msg.generatedAt).toLocaleString()].filter(Boolean).join(' · ')}
                       </p>
                     )}
                     {msg.role === 'ai' && index > 0 && (
@@ -1373,7 +1384,7 @@ function AIAnalysisDashboard() {
                   className="mr-auto bg-muted/50 border border-border rounded-2xl p-4 flex items-center gap-3 text-muted-foreground"
                 >
                   <Loader2 className="animate-spin size-4 text-primary" />
-                  <span className="text-xs font-medium">Analyzing ledger metrics...</span>
+                  <span className="text-xs font-medium">Looking through company records…</span>
                 </motion.div>
               )}
               <div ref={chatEndRef} />

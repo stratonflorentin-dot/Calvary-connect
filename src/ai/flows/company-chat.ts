@@ -13,11 +13,12 @@ export async function askCompanyAI(
   userMessage: string,
   accessToken: string,
   history: Array<{ role: string; text: string }> = [],
+  pages: Array<{ label: string; path: string; category?: string }> = [],
 ) {
   const res = await fetch('/api/ai/ask-company', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-    body: JSON.stringify({ message: userMessage, history })
+    body: JSON.stringify({ message: userMessage, history, pages })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `AI request failed (${res.status})`);

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import SYSTEM_PROMPT from '@/ai/flows/company-chat.server';
 import { computeBusinessMetrics, getFleetContext } from '@/lib/ai-database-context';
-import { generateAI } from '@/lib/ai-provider';
+import { generateAI, generateAIWithTools } from '@/lib/ai-provider';
+import { AI_TOOLS, runAiTool, type AiAction, type AiPage } from '@/lib/ai-tools';
 import { AiRequestAuthError, authenticateAiRequest } from '@/lib/ai-request-auth';
 
 export async function POST(req: Request) {
@@ -57,22 +58,43 @@ export async function POST(req: Request) {
         if (typeof message === 'string' && message.toLowerCase().includes('health check')) {
             return NextResponse.json({ text: 'OK' });
         }
-        const system = SYSTEM_PROMPT(liveMetrics, dbContext, identity);
         const formattedHistory = history.map((h: any) => ({ role: h.role, content: [{ text: h.text }] }));
+        const messages = [...formattedHistory, { role: 'user', content: [{ text: message }] }] as any;
 
-        // Use centralized provider abstraction
+        // The pages this user can open, sent by the chat screen from its own
+        // menu (the route list is a browser module). Only used to describe the
+        // system and to validate "open page" buttons; permissions are still
+        // enforced by the pages, the workflow engine and the database.
+        const pages: AiPage[] = Array.isArray(body.pages)
+            ? body.pages.slice(0, 400)
+                .filter((x: any) => typeof x?.path === 'string' && x.path.startsWith('/') && typeof x?.label === 'string')
+                .map((x: any) => ({ label: String(x.label).slice(0, 80), path: String(x.path).slice(0, 120), category: x.category ? String(x.category).slice(0, 30) : undefined }))
+            : [];
+        const actions: AiAction[] = [];
+        const toolCtx = { db: dataClient, role: profile.role ? String(profile.role).toUpperCase() : null, userId: profile.id, pages, actions };
+
         try {
-            const result = await generateAI({ system, messages: [...formattedHistory, { role: 'user', content: [{ text: message }] }] as any });
+            // Smart path: the AI looks things up and can offer action buttons.
+            const smart = await generateAIWithTools({
+                system: SYSTEM_PROMPT(liveMetrics, dbContext, identity, { withTools: true }),
+                messages,
+                tools: AI_TOOLS,
+                runTool: (name, args) => runAiTool(toolCtx, name, args),
+            });
+            // Fallback: no provider could use tools, answer from the snapshot.
+            const result = smart ?? (await generateAI({ system: SYSTEM_PROMPT(liveMetrics, dbContext, identity), messages }));
             return NextResponse.json({
                 text: result.text,
-                provider: result.provider,
+                provider: result.model ? `${result.provider} (${result.model})` : result.provider,
+                actions,
+                lookedUp: smart?.toolCalls ?? [],
                 generatedAt: new Date().toISOString(),
                 source: 'current fleet, trip, finance and operations records',
                 dataHealth: dbContext.dataHealth,
             });
         } catch (err: any) {
             console.error('AI provider failed:', err);
-            return NextResponse.json({ error: 'AI provider is unavailable. Check OPENROUTER_API_KEY or GROQ_API_KEY and retry.', code: 'AI_PROVIDER_UNAVAILABLE' }, { status: 502 });
+            return NextResponse.json({ error: 'AI provider is unavailable. Check GROQ_API_KEY, OPENROUTER_API_KEY or HF_TOKEN and retry.', code: 'AI_PROVIDER_UNAVAILABLE' }, { status: 502 });
         }
     } catch (err: any) {
         console.error('API ask-company error:', err);

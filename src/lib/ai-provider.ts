@@ -1,130 +1,227 @@
 // Server-side AI provider abstraction.
-// Chooses provider by `AI_PROVIDER` env (openrouter|groq) or falls back.
+//
+// Three free-tier providers, all spoken to through the same OpenAI-compatible
+// chat API. Each has a list of models; a model that errors (retired, not free
+// any more, rate-limited) is skipped and the next one tried, then the next
+// provider. One provider's outage or used-up quota doesn't take the AI down.
+//
+// Default order: Groq (fastest, ~0.5 s) → OpenRouter free models → Hugging
+// Face. AI_PROVIDER (groq | openrouter | huggingface) moves one to the front.
+//
+// Models, checked live on 2026-12-14 (free models come and go, so each list
+// can be overridden with a comma-separated env var, tried before these):
+//   Groq        GROQ_MODEL        openai/gpt-oss-120b, qwen/qwen3.8-27b, openai/gpt-oss-20b
+//   OpenRouter  OPENROUTER_MODEL  NVIDIA Nemotron 3 Ultra / 3.5 Super / 3.5 Lightning, Meta Muse Ember (all ":free")
+//   HuggingFace HF_MODEL          openai/gpt-oss-120b (uses the account's monthly credit)
 
 type Msg = { role: string; content: Array<{ text: string }> };
 type Usage = { tokensIn: number; tokensOut: number } | null;
+type Result = { text: string; provider: string; usage: Usage; model?: string };
 
-export async function generateAI(opts: { system: string; messages: Msg[]; maxTokens?: number }): Promise<{ text: string; provider: string; usage: Usage }> {
+const DEFAULT_MODELS = {
+    groq: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+    openrouter: [
+        'nvidia/nemotron-3-ultra-550b-a55b:free',
+        'nvidia/nemotron-3.5-super-vl:free',
+        'meta/muse-ember-1.1:free',
+        'nvidia/nemotron-3.5-lightning:free',
+    ],
+    huggingface: ['openai/gpt-oss-120b'],
+};
+
+/** Env override first (comma-separated), then the defaults, without repeats. */
+function modelList(envValue: string | undefined, defaults: string[]): string[] {
+    const fromEnv = (envValue || '').split(',').map((m) => m.trim()).filter(Boolean);
+    return [...new Set([...fromEnv, ...defaults])];
+}
+
+async function chatCompletion(opts: {
+    provider: string;
+    url: string;
+    key: string;
+    model: string;
+    system: string;
+    messages: Msg[];
+    maxTokens: number;
+    extraHeaders?: Record<string, string>;
+}): Promise<Result> {
+    const body = {
+        model: opts.model,
+        max_tokens: opts.maxTokens,
+        messages: [
+            { role: 'system', content: opts.system },
+            ...opts.messages.map((m) => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content[0]?.text ?? '' })),
+        ],
+    };
+    const resp = await fetch(opts.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${opts.key}`, ...(opts.extraHeaders ?? {}) },
+        body: JSON.stringify(body),
+        // A free model that hangs shouldn't hold the user up; the next one is tried.
+        signal: AbortSignal.timeout(60_000),
+    });
+    const raw = await resp.text();
+    if (!resp.ok) throw new Error(`${opts.provider} ${opts.model} status=${resp.status} body=${raw.slice(0, 500)}`);
+
+    const json = JSON.parse(raw);
+    const text = json?.choices?.[0]?.message?.content || json?.choices?.[0]?.text || '';
+    if (!String(text).trim()) throw new Error(`${opts.provider} ${opts.model} returned an empty answer`);
+    const usage: Usage = json?.usage
+        ? { tokensIn: Number(json.usage.prompt_tokens) || 0, tokensOut: Number(json.usage.completion_tokens) || 0 }
+        : null;
+    return { text: String(text), provider: opts.provider, usage, model: opts.model };
+}
+
+export async function generateAI(opts: { system: string; messages: Msg[]; maxTokens?: number }): Promise<Result> {
     const { system, messages, maxTokens = 1000 } = opts;
     const preferred = (process.env.AI_PROVIDER || '').toLowerCase();
-    const openKey = process.env.OPENROUTER_API_KEY;
+    const env = process.env;
 
-    const tryOpenRouter = async () => {
-        if (!openKey) throw new Error('No OpenRouter key');
-        const orMessages = [
-            { role: 'system', content: system },
-            ...messages.map((m) => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content[0].text })),
-            // user prompt should be included in messages already
-        ];
+    const providers = [
+        {
+            name: 'groq',
+            key: env.GROQ_API_KEY,
+            url: 'https://api.groq.com/openai/v1/chat/completions',
+            models: modelList(env.GROQ_MODEL, DEFAULT_MODELS.groq),
+        },
+        {
+            name: 'openrouter',
+            key: env.OPENROUTER_API_KEY,
+            // Was once 'https://api.openrouter.ai/...', a host that doesn't resolve.
+            url: `${env.OPENROUTER_BASE_URL || env.NEXT_PUBLIC_OPENROUTER_BASE_URL || 'https://openrouter.ai/api'}/v1/chat/completions`,
+            models: modelList(env.OPENROUTER_MODEL || env.NEXT_PUBLIC_OPENROUTER_MODEL, DEFAULT_MODELS.openrouter),
+            extraHeaders: { 'X-Title': 'Calvary Connect' },
+        },
+        {
+            // Hugging Face Inference Providers. A read token, or a fine-grained
+            // one with "Make calls to Inference Providers", is enough.
+            name: 'huggingface',
+            key: env.HF_TOKEN,
+            url: 'https://router.huggingface.co/v1/chat/completions',
+            models: modelList(env.HF_MODEL, DEFAULT_MODELS.huggingface),
+        },
+    ].filter((p) => !!p.key);
 
-        // Was 'https://api.openrouter.ai/...' — that host doesn't resolve at
-        // all (confirmed via curl); the real API lives under openrouter.ai/api.
-        // Also was hardcoded to an Anthropic model id, which OpenRouter's API
-        // doesn't recognize (it expects "provider/model", e.g. the free model
-        // already configured in .env) — every call silently failed over to
-        // Genkit/Groq regardless of AI_PROVIDER.
-        const baseUrl = process.env.NEXT_PUBLIC_OPENROUTER_BASE_URL || 'https://openrouter.ai/api';
-        const model = process.env.NEXT_PUBLIC_OPENROUTER_MODEL || 'minimax/minimax-m2.5:free';
+    const wanted = preferred === 'genkit' ? 'groq' : preferred === 'hf' ? 'huggingface' : preferred;
+    const order = [...providers.filter((p) => p.name === wanted), ...providers.filter((p) => p.name !== wanted)];
+    if (order.length === 0) {
+        throw new Error('No AI provider is configured. Set GROQ_API_KEY, OPENROUTER_API_KEY or HF_TOKEN.');
+    }
 
-        const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${openKey}`,
-            },
-            body: JSON.stringify({ model, messages: orMessages, max_tokens: maxTokens }),
-        });
-
-        const raw = await resp.text();
-        if (!resp.ok) {
-            // try parse JSON error if possible
+    let lastError: unknown;
+    for (const p of order) {
+        for (const model of p.models) {
             try {
-                const parsed = JSON.parse(raw);
-                throw new Error(`OpenRouter error: ${JSON.stringify(parsed)}`);
-            } catch (e) {
-                throw new Error(`OpenRouter error status=${resp.status} body=${raw.slice(0, 1000)}`);
+                return await chatCompletion({ provider: p.name, url: p.url, key: p.key!, model, system, messages, maxTokens, extraHeaders: p.extraHeaders });
+            } catch (err: any) {
+                lastError = err;
+                console.warn(`AI ${p.name}/${model} failed, trying the next one:`, String(err?.message || err).slice(0, 300));
+                // Out of credit or bad key: the provider's other models fail the same way.
+                if (/status=(401|402|403)\b/.test(String(err?.message))) break;
             }
         }
+    }
+    throw lastError;
+}
 
-        try {
-            const json = JSON.parse(raw);
-            const text = json?.choices?.[0]?.message?.content || json?.choices?.[0]?.text || JSON.stringify(json);
-            const usage: Usage = json?.usage
-                ? { tokensIn: Number(json.usage.prompt_tokens) || 0, tokensOut: Number(json.usage.completion_tokens) || 0 }
-                : null;
-            return { text: String(text), provider: 'openrouter', usage };
-        } catch (e) {
-            return { text: raw, provider: 'openrouter', usage: null as Usage };
-        }
-    };
+/**
+ * Answer with tool use: the model may call `tools` (OpenAI function-calling
+ * format) up to `maxSteps` rounds; `runTool` executes each call. Tries the
+ * same providers and models as generateAI, skipping any that reject tools.
+ * Returns null when no provider could do tool calling, so the caller can
+ * fall back to a plain generateAI answer.
+ */
+export async function generateAIWithTools(opts: {
+    system: string;
+    messages: Msg[];
+    tools: readonly any[];
+    runTool: (name: string, args: any) => Promise<unknown>;
+    maxSteps?: number;
+    maxTokens?: number;
+}): Promise<(Result & { toolCalls: string[] }) | null> {
+    const { system, tools, runTool, maxSteps = 6, maxTokens = 1200 } = opts;
+    const env = process.env;
+    const preferred = (env.AI_PROVIDER || '').toLowerCase();
+    // Tool calling works reliably on Groq's gpt-oss and qwen models; the
+    // OpenRouter free models are tried next. (Hugging Face is left out here:
+    // its credit runs out fast with multi-step calls.)
+    const providers = [
+        { name: 'groq', key: env.GROQ_API_KEY, url: 'https://api.groq.com/openai/v1/chat/completions', models: modelList(env.GROQ_MODEL, DEFAULT_MODELS.groq) },
+        { name: 'openrouter', key: env.OPENROUTER_API_KEY, url: `${env.OPENROUTER_BASE_URL || env.NEXT_PUBLIC_OPENROUTER_BASE_URL || 'https://openrouter.ai/api'}/v1/chat/completions`, models: modelList(env.OPENROUTER_MODEL || env.NEXT_PUBLIC_OPENROUTER_MODEL, DEFAULT_MODELS.openrouter) },
+    ].filter((p) => !!p.key);
+    const order = [...providers.filter((p) => p.name === preferred), ...providers.filter((p) => p.name !== preferred)];
 
-    const tryGroq = async () => {
-        // genkitx-groq (the genkit plugin previously used here) ships its own
-        // small, hardcoded model allowlist that hasn't kept up with Groq's
-        // actual catalog — confirmed live: of every model that plugin
-        // recognizes, only "allam-2-7b" (a niche Arabic model, wrong for this
-        // agent) still exists on Groq's API at all. gpt-oss-120b (Groq's
-        // current general-purpose model, confirmed via a live /v1/models
-        // call) isn't in the plugin's list under any prefix, so no model
-        // string could ever satisfy it. Calling Groq's OpenAI-compatible API
-        // directly sidesteps that stale allowlist entirely — same pattern as
-        // tryOpenRouter above.
-        const groqKey = process.env.GROQ_API_KEY;
-        if (!groqKey) throw new Error('No Groq API key');
-        const model = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
-        const groqMessages = [
-            { role: 'system', content: system },
-            ...messages.map((m) => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content[0].text })),
-        ];
+    const base = [
+        { role: 'system', content: system },
+        ...opts.messages.map((m) => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content[0]?.text ?? '' })),
+    ];
 
-        const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
-            body: JSON.stringify({ model, messages: groqMessages, max_tokens: maxTokens }),
-        });
-        const raw = await resp.text();
-        if (!resp.ok) throw new Error(`Groq error status=${resp.status} body=${raw.slice(0, 1000)}`);
+    for (const p of order) {
+        for (const model of p.models) {
+            const convo: any[] = [...base];
+            const toolCalls: string[] = [];
+            const usage = { tokensIn: 0, tokensOut: 0 };
+            try {
+                let retried = false;
+                for (let step = 0; step <= maxSteps; step++) {
+                    const lastStep = step === maxSteps;
+                    const resp = await fetch(p.url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${p.key}` },
+                        body: JSON.stringify({
+                            model,
+                            messages: convo,
+                            max_tokens: maxTokens,
+                            // gpt-oss thinks before answering; "low" keeps that short so
+                            // answers fit Groq's free 8,000 tokens-per-minute limit.
+                            ...(p.name === 'groq' && model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
+                            // On the last round, force a written answer.
+                            ...(lastStep ? {} : { tools, tool_choice: 'auto' }),
+                        }),
+                        signal: AbortSignal.timeout(60_000),
+                    });
+                    const raw = await resp.text();
+                    // Per-minute limit hit: if the wait is short, wait once and redo this round.
+                    if (resp.status === 429 && !retried) {
+                        const wait = Number(resp.headers.get('retry-after')) || Number(raw.match(/try again in ([\d.]+)s/)?.[1]);
+                        if (wait > 0 && wait <= 15) {
+                            retried = true;
+                            await new Promise((r) => setTimeout(r, Math.ceil(wait * 1000) + 250));
+                            step--;
+                            continue;
+                        }
+                    }
+                    if (!resp.ok) throw new Error(`${p.name} ${model} status=${resp.status} body=${raw.slice(0, 400)}`);
+                    const json = JSON.parse(raw);
+                    usage.tokensIn += Number(json?.usage?.prompt_tokens) || 0;
+                    usage.tokensOut += Number(json?.usage?.completion_tokens) || 0;
+                    const msg = json?.choices?.[0]?.message ?? {};
+                    const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
 
-        const json = JSON.parse(raw);
-        const text = json?.choices?.[0]?.message?.content || '';
-        const usage: Usage = json?.usage
-            ? { tokensIn: Number(json.usage.prompt_tokens) || 0, tokensOut: Number(json.usage.completion_tokens) || 0 }
-            : null;
-        return { text, provider: 'groq', usage };
-    };
+                    if (calls.length === 0) {
+                        const text = String(msg.content ?? '').trim();
+                        if (!text) throw new Error(`${p.name} ${model} returned an empty answer`);
+                        return { text, provider: p.name, model, usage, toolCalls };
+                    }
 
-    // Decide order
-    if (preferred === 'openrouter') {
-        try {
-            return await tryOpenRouter();
-        } catch (err) {
-            console.error('OpenRouter preferred but failed:', err);
-            return await tryGroq();
+                    convo.push({ role: 'assistant', content: msg.content ?? '', tool_calls: calls });
+                    for (const call of calls.slice(0, 6)) {
+                        let args: any = {};
+                        try { args = JSON.parse(call?.function?.arguments || '{}'); } catch { args = {}; }
+                        const name = String(call?.function?.name || '');
+                        toolCalls.push(name);
+                        const result = await runTool(name, args);
+                        // Keep tool output small: free tiers have tight token-per-minute limits.
+                        convo.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result).slice(0, 6000) });
+                    }
+                }
+            } catch (err: any) {
+                console.warn(`AI tools ${p.name}/${model} failed, trying the next one:`, String(err?.message || err).slice(0, 300));
+                if (/status=(401|402|403)\b/.test(String(err?.message))) break;
+            }
         }
     }
-
-    if (preferred === 'groq' || preferred === 'genkit') {
-        try {
-            return await tryGroq();
-        } catch (err) {
-            console.error('Groq preferred but failed:', err);
-            if (openKey) return await tryOpenRouter();
-            throw err;
-        }
-    }
-
-    // Default: try OpenRouter if key present, else genkit
-    if (openKey) {
-        try {
-            return await tryOpenRouter();
-        } catch (err: any) {
-            console.warn('OpenRouter failed, falling back to Groq:', err?.message || err);
-            return await tryGroq();
-        }
-    }
-
-    // Last resort Groq
-    return await tryGroq();
+    return null;
 }
 
 export async function generateStructuredAI<T>(
