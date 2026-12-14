@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { ArrowUpRight, Check, Loader2, ShieldCheck, X } from "lucide-react";
+import { motion } from "framer-motion";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { aiCoreStyles } from "@/components/dashboard/ai-core";
 import { applyTransition } from "@/lib/workflow/engine";
 import type { EntityKind } from "@/lib/workflow/state-machines";
 
@@ -74,7 +77,13 @@ export function AiActionButtons({
           );
         }
         return (
-          <div key={i} className="rounded-lg border border-border bg-background/70 p-2.5 space-y-1.5">
+          <motion.div
+            key={i}
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.25 + i * 0.1, type: "spring", stiffness: 300, damping: 26 }}
+            className={cn("rounded-lg bg-background/80 p-2.5 space-y-1.5", aiCoreStyles.actionGlow)}
+          >
             <div className="flex items-start gap-2">
               <ShieldCheck className="size-4 text-primary shrink-0 mt-0.5" />
               <div className="min-w-0 text-xs">
@@ -119,7 +128,7 @@ export function AiActionButtons({
                 <span className="text-xs font-medium text-destructive">{s.message || "That change wasn't allowed."}</span>
               )}
             </div>
-          </div>
+          </motion.div>
         );
       })}
     </div>

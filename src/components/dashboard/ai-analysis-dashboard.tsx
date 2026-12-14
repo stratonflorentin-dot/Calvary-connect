@@ -64,6 +64,8 @@ import {
 } from 'recharts';
 import { askCompanyAI } from '@/ai/flows/company-chat';
 import { AiActionButtons, type SuggestedAction } from '@/components/dashboard/ai-action-buttons';
+import { AiCore, AiThinking, aiCoreStyles } from '@/components/dashboard/ai-core';
+import { Mic, MicOff, Truck as TruckIcon, Users as UsersIcon, Receipt, FileSearch, Fuel as FuelIcon, Package as PackageIcon, Compass, Route as RouteIcon2 } from 'lucide-react';
 import { getMenuByRole } from '@/lib/route-config';
 import { useSupabase } from '@/components/supabase-provider';
 import { vehicleStatusBucket } from '@/lib/fleet/vehicle-status';
@@ -168,6 +170,29 @@ function FormattedAiReport({ text }: { text: string }) {
 
   return <div className="space-y-1 text-[13px] leading-relaxed">{blocks}</div>;
 }
+
+// Icons for the "checked live" chips under each answer.
+const LOOKUP_META: Record<string, { label: string; icon: any }> = {
+  find_trips: { label: 'Trips', icon: RouteIcon2 },
+  find_vehicles: { label: 'Fleet', icon: TruckIcon },
+  find_people: { label: 'People', icon: UsersIcon },
+  find_invoices: { label: 'Invoices', icon: Receipt },
+  find_requests: { label: 'Requests', icon: FileSearch },
+  fuel_summary: { label: 'Fuel', icon: FuelIcon },
+  low_stock: { label: 'Stock', icon: PackageIcon },
+  system_guide: { label: 'System guide', icon: Compass },
+};
+
+// Quick questions that fit each role's daily work.
+const ROLE_PROMPTS: Record<string, string[]> = {
+  OPERATOR: ['Which trucks are free right now?', 'Which trips are on the road and who is driving?', 'Any truck documents expiring this month?'],
+  ACCOUNTANT: ['Which customers owe us money, and what is overdue?', 'Cash requests waiting for approval', 'Fuel cost per truck this month'],
+  CASHIER: ['What is approved and waiting to be paid out?', 'How do I pay out a cash request?', 'Cash requests not yet retired'],
+  HR: ['Pending leave requests', 'Which drivers are on a trip right now?', 'Who approves leave, and how?'],
+  MECHANIC: ['Pending maintenance jobs', 'Which trucks are in the workshop?', 'Parts running low in the store'],
+  WAREHOUSE_STAFF: ['Parts running low in the store', 'Pending parts requests', 'How do I issue parts to a mechanic?'],
+  SALESMAN: ['Which customers owe us money?', 'Trips delivered for our customers this month', 'Standard rates from Dar to Lusaka and Kigali'],
+};
 
 function AIAnalysisDashboard() {
   const { format } = useCurrency();
@@ -308,11 +333,39 @@ function AIAnalysisDashboard() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, aiLoading]);
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inputVal.trim() || aiLoading) return;
+  // ── Voice input (browser speech recognition, English or Swahili) ───────
+  const [listening, setListening] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<'en-US' | 'sw-TZ'>('en-US');
+  const recognitionRef = useRef<any>(null);
+  const speechSupported = typeof window !== 'undefined' && !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+  const toggleListening = () => {
+    if (listening) { recognitionRef.current?.stop(); return; }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) return;
+    const rec = new SR();
+    rec.lang = voiceLang;
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (ev: any) => {
+      const text = Array.from(ev.results).map((r: any) => r[0]?.transcript ?? '').join(' ');
+      setInputVal(text);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+  useEffect(() => () => recognitionRef.current?.abort?.(), []);
 
-    const userMsg = inputVal.trim();
+  const coreState = listening ? 'listening' : aiLoading ? 'thinking' : speakingId !== null ? 'speaking' : 'idle';
+  const rolePrompts = ROLE_PROMPTS[String(myRole || '').toUpperCase()] ?? null;
+
+  const handleSend = async (e: React.FormEvent | null, preset?: string) => {
+    e?.preventDefault();
+    if (listening) recognitionRef.current?.stop();
+    const userMsg = (preset ?? inputVal).trim();
+    if (!userMsg || aiLoading) return;
     setMessages(prev => [...prev, { role: 'user', text: userMsg }]);
     setInputVal("");
     setAiLoading(true);
@@ -1299,19 +1352,23 @@ function AIAnalysisDashboard() {
         {/* Right Column: Interactive AI Terminal Chat */}
         <div className="lg:col-span-2">
           <Card className="h-[580px] bg-card border-border shadow-md flex flex-col overflow-hidden rounded-2xl">
-            <CardHeader className="border-b bg-muted/50 py-4 flex flex-row items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Bot className="size-5 text-primary" />
-                <CardTitle className="text-sm font-semibold tracking-wide text-foreground uppercase">
-                  Interactive AI Agent Console
-                </CardTitle>
+            <CardHeader className={cn("border-b py-3 flex flex-row items-center justify-between gap-2", aiCoreStyles.console)}>
+              <div className="relative z-10 flex items-center gap-3 min-w-0">
+                <AiCore state={coreState} size={42} />
+                <div className="min-w-0">
+                  <CardTitle className="text-sm font-bold tracking-wide text-white">Calvary AI</CardTitle>
+                  <p className="flex items-center gap-1.5 text-[11px] text-white/70">
+                    <span className={cn(aiCoreStyles.dot, aiLoading && aiCoreStyles.dotBusy, listening && aiCoreStyles.dotListen)} />
+                    {listening ? 'Listening…' : aiLoading ? 'Thinking with live company data' : speakingId !== null ? 'Speaking' : 'Online · reads live records · asks before changing anything'}
+                  </p>
+                </div>
               </div>
               {messages.length > 1 && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-destructive"
+                  className="relative z-10 h-7 gap-1.5 px-2 text-xs text-white/70 hover:bg-white/10 hover:text-white"
                   onClick={handleClearChat}
                   disabled={aiLoading}
                 >
@@ -1327,23 +1384,46 @@ function AIAnalysisDashboard() {
                 {messages.map((msg, index) => (
                   <motion.div
                     key={index}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
+                    initial={msg.role === 'ai' ? { opacity: 0, y: 14, filter: 'blur(8px)' } : { opacity: 0, x: 16, scale: 0.96 }}
+                    animate={msg.role === 'ai' ? { opacity: 1, y: 0, filter: 'blur(0px)' } : { opacity: 1, x: 0, scale: 1 }}
+                    transition={{ type: 'spring', stiffness: 260, damping: 26 }}
                     className={cn(
                       "max-w-[90%] rounded-2xl p-4 leading-relaxed shadow-sm",
                       msg.role === 'user'
                         ? "ml-auto bg-primary text-primary-foreground rounded-tr-sm"
                         : msg.error
                           ? "mr-auto bg-destructive/5 text-foreground border border-destructive/30 rounded-tl-sm"
-                          : "mr-auto bg-muted/80 text-foreground border border-border rounded-tl-sm"
+                          : "mr-auto bg-muted/80 text-foreground border border-border rounded-tl-sm shadow-[0_8px_30px_-12px_hsl(var(--sidebar-primary)/0.35)]"
                     )}
                   >
                     <span className={cn(
-                      "font-bold block text-[10px] uppercase mb-1.5 tracking-wider",
+                      "font-bold flex items-center gap-1.5 text-[10px] uppercase mb-1.5 tracking-wider",
                       msg.role === 'user' ? "text-primary-foreground/80" : "text-primary"
                     )}>
-                      {msg.role === 'user' ? (user?.name || 'You') : 'Calvary AI Analyst'}
+                      {msg.role === 'ai' && !msg.error && <AiCore size={14} />}
+                      {msg.role === 'user' ? (user?.name || 'You') : 'Calvary AI'}
                     </span>
+                    {msg.role === 'ai' && msg.lookedUp && msg.lookedUp.length > 0 && (
+                      <div className="mb-2 flex flex-wrap gap-1">
+                        {[...new Set(msg.lookedUp)].map((tool, n) => {
+                          const meta = LOOKUP_META[tool];
+                          if (!meta) return null;
+                          const Icon = meta.icon;
+                          return (
+                            <motion.span
+                              key={tool}
+                              initial={{ opacity: 0, scale: 0.8 }}
+                              animate={{ opacity: 1, scale: 1 }}
+                              transition={{ delay: 0.15 + n * 0.08 }}
+                              className="inline-flex items-center gap-1 rounded-full border border-[hsl(var(--sidebar-primary)/0.35)] bg-[hsl(var(--sidebar-primary)/0.08)] px-2 py-0.5 text-[10px] font-semibold text-foreground/80"
+                            >
+                              <Icon className="size-3 text-[hsl(var(--sidebar-primary))]" />
+                              {meta.label}
+                            </motion.span>
+                          );
+                        })}
+                      </div>
+                    )}
                     {msg.role === 'ai' ? (
                       <FormattedAiReport text={msg.text} />
                     ) : (
@@ -1354,7 +1434,7 @@ function AIAnalysisDashboard() {
                     )}
                     {msg.role === 'ai' && msg.generatedAt && (
                       <p className="mt-3 border-t border-border/70 pt-2 text-[10px] text-muted-foreground">
-                        {[msg.provider ? `AI via ${msg.provider}` : 'AI analysis', msg.lookedUp?.length ? `checked live: ${[...new Set(msg.lookedUp.map((t) => t.replace(/_/g, ' ')))].join(', ')}` : null, msg.source, summarizeDataHealth(msg.dataHealth), new Date(msg.generatedAt).toLocaleString()].filter(Boolean).join(' · ')}
+                        {[msg.provider ? `AI via ${msg.provider}` : 'AI analysis', msg.lookedUp?.length ? 'checked live records' : null, msg.source, summarizeDataHealth(msg.dataHealth), new Date(msg.generatedAt).toLocaleString()].filter(Boolean).join(' · ')}
                       </p>
                     )}
                     {msg.role === 'ai' && index > 0 && (
@@ -1377,16 +1457,7 @@ function AIAnalysisDashboard() {
                 ))}
               </AnimatePresence>
 
-              {aiLoading && (
-                <motion.div
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="mr-auto bg-muted/50 border border-border rounded-2xl p-4 flex items-center gap-3 text-muted-foreground"
-                >
-                  <Loader2 className="animate-spin size-4 text-primary" />
-                  <span className="text-xs font-medium">Looking through company records…</span>
-                </motion.div>
-              )}
+              {aiLoading && <AiThinking />}
               <div ref={chatEndRef} />
               {voiceError && (
                 <p className="text-[11px] text-warning">{voiceError}</p>
@@ -1396,24 +1467,72 @@ function AIAnalysisDashboard() {
             {/* Input Console */}
             <div className="p-3 border-t bg-muted/30">
               <div className="flex flex-wrap gap-2 mb-3">
+                {rolePrompts ? (
+                  rolePrompts.map((q, n) => (
+                    <motion.button
+                      key={q}
+                      type="button"
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ delay: n * 0.06 }}
+                      whileHover={{ y: -2 }}
+                      whileTap={{ scale: 0.97 }}
+                      disabled={aiLoading}
+                      onClick={() => handleSend(null, q)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-sm transition-colors hover:border-[hsl(var(--sidebar-primary))] hover:text-primary disabled:opacity-50"
+                    >
+                      <Sparkles className="size-3 text-[hsl(var(--sidebar-primary))]" />
+                      {q}
+                    </motion.button>
+                  ))
+                ) : (<>
                 <Button size="sm" onClick={() => handleChip('Please provide a concise 3-month forecast and recommendation.')}>3-month forecast</Button>
                 <Button size="sm" onClick={() => handleChip('List expiring contracts within 30 days and recommended next steps.')}>Expiring contracts</Button>
                 <Button size="sm" onClick={() => handleChip('Run a maintenance risk audit: overdue services and recommended actions.')}>Maintenance audit</Button>
                 <Button size="sm" onClick={() => handleChip('Provide a short cost reduction plan focusing on fuel and driver allowances.')}>Cost reduction</Button>
                 <Button size="sm" onClick={() => handleChip('Prioritize routes by profitability and suggest reallocation.')}>Route prioritization</Button>
                 <Button size="sm" variant="outline" onClick={generateActionPlan}>Generate action plan</Button>
+                </>)}
               </div>
               <form onSubmit={handleSend} className="flex gap-2">
-                <Input
-                  value={inputVal}
-                  onChange={(e) => setInputVal(e.target.value)}
-                  placeholder="Ask for cost analysis or business audit..."
-                  className="flex-1 bg-background border-border text-foreground h-11 focus-visible:ring-primary rounded-xl"
-                  disabled={aiLoading}
-                />
+                <div className="relative flex-1">
+                  <Input
+                    value={inputVal}
+                    onChange={(e) => setInputVal(e.target.value)}
+                    placeholder={listening ? (voiceLang === 'sw-TZ' ? 'Ninasikiliza… ongea sasa' : 'Listening… speak now') : 'Ask about a truck, trip, invoice, request… or how to do something'}
+                    className={cn("bg-background border-border text-foreground h-11 focus-visible:ring-primary rounded-xl", speechSupported && "pr-[5.5rem]", listening && "ring-2 ring-[hsl(var(--chart-8))]")}
+                    disabled={aiLoading}
+                  />
+                  {speechSupported && (
+                    <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setVoiceLang((l) => (l === 'en-US' ? 'sw-TZ' : 'en-US'))}
+                        title="Voice language"
+                        className="h-7 rounded-md px-1.5 text-[10px] font-bold text-muted-foreground hover:text-foreground"
+                      >
+                        {voiceLang === 'en-US' ? 'EN' : 'SW'}
+                      </button>
+                      <motion.button
+                        type="button"
+                        onClick={toggleListening}
+                        disabled={aiLoading}
+                        whileTap={{ scale: 0.9 }}
+                        title={listening ? 'Stop listening' : 'Speak your question'}
+                        aria-pressed={listening}
+                        className={cn(
+                          "grid size-8 place-items-center rounded-lg transition-colors",
+                          listening ? "bg-[hsl(var(--chart-8))] text-[hsl(var(--sidebar-background))]" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                        )}
+                      >
+                        {listening ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+                      </motion.button>
+                    </div>
+                  )}
+                </div>
                 <Button
                   type="submit"
-                  className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold h-11 w-11 shrink-0 p-0 rounded-xl transition-all shadow-md"
+                  className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold h-11 w-11 shrink-0 p-0 rounded-xl transition-all shadow-md hover:shadow-[0_0_18px_hsl(var(--sidebar-primary)/0.55)] active:scale-95"
                   disabled={aiLoading}
                 >
                   <Send className="size-4" />

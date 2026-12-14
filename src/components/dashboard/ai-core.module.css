@@ -1,0 +1,188 @@
+/* The company AI's "core": a small animated orb in the system's colours.
+   States: idle (slow breathing), thinking (rings spin fast, scan sweeps),
+   speaking (ripples), listening (warm glow pulses). */
+
+.core {
+  --cyan: hsl(var(--sidebar-primary));
+  --navy: hsl(var(--sidebar-background));
+  --gold: hsl(var(--chart-8));
+  position: relative;
+  width: var(--size, 44px);
+  height: var(--size, 44px);
+  flex-shrink: 0;
+  border-radius: 9999px;
+  isolation: isolate;
+}
+
+/* Outer glow */
+.core::before {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  border-radius: inherit;
+  background: radial-gradient(circle, color-mix(in srgb, var(--cyan) 45%, transparent) 0%, transparent 65%);
+  opacity: 0.55;
+  z-index: -1;
+  animation: glow 4s ease-in-out infinite;
+}
+
+/* Rotating light ring */
+.ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(from 0deg, transparent 0deg, var(--cyan) 70deg, transparent 140deg, color-mix(in srgb, var(--gold) 80%, transparent) 220deg, transparent 290deg);
+  -webkit-mask: radial-gradient(circle, transparent 58%, #000 60%, #000 70%, transparent 72%);
+  mask: radial-gradient(circle, transparent 58%, #000 60%, #000 70%, transparent 72%);
+  animation: spin 9s linear infinite;
+}
+
+.ring2 {
+  position: absolute;
+  inset: 12%;
+  border-radius: inherit;
+  border: 1px dashed color-mix(in srgb, var(--cyan) 55%, transparent);
+  animation: spin 14s linear infinite reverse;
+}
+
+/* Inner core */
+.heart {
+  position: absolute;
+  inset: 26%;
+  border-radius: inherit;
+  background:
+    radial-gradient(circle at 35% 30%, #fff 0%, color-mix(in srgb, var(--cyan) 85%, #fff) 22%, var(--cyan) 48%, var(--navy) 100%);
+  box-shadow: 0 0 calc(var(--size, 44px) * 0.35) color-mix(in srgb, var(--cyan) 70%, transparent);
+  animation: breathe 3.6s ease-in-out infinite;
+}
+
+/* Scan sweep (thinking only) */
+.scan {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: conic-gradient(from 0deg, color-mix(in srgb, var(--cyan) 50%, transparent), transparent 60deg);
+  opacity: 0;
+}
+
+/* Ripple (speaking / listening) */
+.ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 2px solid var(--cyan);
+  opacity: 0;
+}
+
+.thinking .ring { animation-duration: 1.4s; }
+.thinking .ring2 { animation-duration: 2.6s; }
+.thinking .heart { animation: breathe 1s ease-in-out infinite; }
+.thinking .scan { opacity: 1; animation: spin 1.1s linear infinite; }
+
+.speaking .ripple { animation: ripple 1.6s ease-out infinite; }
+.speaking .ripple:nth-of-type(2) { animation-delay: 0.8s; }
+.speaking .heart { animation: talk 0.5s ease-in-out infinite alternate; }
+
+.listening .heart {
+  background: radial-gradient(circle at 35% 30%, #fff 0%, color-mix(in srgb, var(--gold) 85%, #fff) 25%, var(--gold) 55%, var(--navy) 100%);
+  box-shadow: 0 0 calc(var(--size, 44px) * 0.45) color-mix(in srgb, var(--gold) 75%, transparent);
+  animation: breathe 0.9s ease-in-out infinite;
+}
+.listening .ripple { border-color: var(--gold); animation: ripple 1.2s ease-out infinite; }
+.listening .ripple:nth-of-type(2) { animation-delay: 0.6s; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes breathe {
+  0%, 100% { transform: scale(0.9); filter: brightness(0.95); }
+  50% { transform: scale(1.06); filter: brightness(1.15); }
+}
+@keyframes talk {
+  from { transform: scale(0.92); }
+  to { transform: scale(1.1); }
+}
+@keyframes ripple {
+  from { transform: scale(0.7); opacity: 0.8; }
+  to { transform: scale(1.6); opacity: 0; }
+}
+@keyframes glow {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.7; }
+}
+
+/* Text with a moving sheen, for the "thinking" line */
+.shimmer {
+  background: linear-gradient(90deg, hsl(var(--muted-foreground)) 0%, hsl(var(--muted-foreground)) 35%, hsl(var(--sidebar-primary)) 50%, hsl(var(--muted-foreground)) 65%, hsl(var(--muted-foreground)) 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sheen 2.2s linear infinite;
+}
+@keyframes sheen {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+
+/* Header backdrop: navy with a faint moving grid */
+.console {
+  position: relative;
+  background:
+    radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, hsl(var(--sidebar-primary)) 22%, transparent) 0%, transparent 55%),
+    hsl(var(--sidebar-background));
+  color: hsl(var(--sidebar-foreground));
+  overflow: hidden;
+}
+.console::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(color-mix(in srgb, hsl(var(--sidebar-primary)) 14%, transparent) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, hsl(var(--sidebar-primary)) 14%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+  -webkit-mask: linear-gradient(90deg, transparent, #000 40%, #000 70%, transparent);
+  mask: linear-gradient(90deg, transparent, #000 40%, #000 70%, transparent);
+  animation: drift 18s linear infinite;
+}
+@keyframes drift { to { background-position: 22px 22px, 22px 22px; } }
+
+/* Status dot */
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: hsl(var(--success));
+  box-shadow: 0 0 0 0 color-mix(in srgb, hsl(var(--success)) 60%, transparent);
+  animation: ping 2s ease-out infinite;
+}
+.dotBusy { background: hsl(var(--sidebar-primary)); }
+.dotListen { background: hsl(var(--chart-8)); }
+@keyframes ping {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 0%, transparent), 0 0 0 0 color-mix(in srgb, hsl(var(--sidebar-primary)) 55%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent, 0 0 0 8px transparent; }
+}
+
+/* Glowing edge on AI action cards */
+.actionGlow {
+  position: relative;
+}
+.actionGlow::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(120deg, hsl(var(--sidebar-primary)), transparent 40%, transparent 60%, hsl(var(--chart-8)));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .core::before, .ring, .ring2, .heart, .scan, .ripple, .shimmer, .console::after, .dot {
+    animation: none !important;
+  }
+  .shimmer { color: hsl(var(--muted-foreground)); background: none; }
+}
