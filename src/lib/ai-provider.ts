@@ -1,16 +1,20 @@
 // Server-side AI provider abstraction.
 //
-// Three free-tier providers, all spoken to through the same OpenAI-compatible
+// Four free-tier providers, all spoken to through the same OpenAI-compatible
 // chat API. Each has a list of models; a model that errors (retired, not free
 // any more, rate-limited) is skipped and the next one tried, then the next
 // provider. One provider's outage or used-up quota doesn't take the AI down.
 //
-// Default order: Groq (fastest, ~0.5 s) → OpenRouter free models → Hugging
-// Face. AI_PROVIDER (groq | openrouter | huggingface) moves one to the front.
+// Default order: Groq (fastest, ~0.5 s) → Google Gemini (free key from
+// aistudio.google.com, much higher per-minute allowance) → OpenRouter free
+// models → Hugging Face. AI_PROVIDER (groq | gemini | openrouter |
+// huggingface) moves one to the front.
 //
 // Models, checked live on 2026-12-14 (free models come and go, so each list
 // can be overridden with a comma-separated env var, tried before these):
 //   Groq        GROQ_MODEL        openai/gpt-oss-120b, qwen/qwen3.8-27b, openai/gpt-oss-20b
+//   Gemini      GEMINI_MODEL      gemini-3-flash-preview, gemini-3.5-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite
+//               (Pro / Gemini 4 have no free quota; 2.5 is closed to new keys)
 //   OpenRouter  OPENROUTER_MODEL  NVIDIA Nemotron 3 Ultra / 3.5 Super / 3.5 Lightning, Meta Muse Ember (all ":free")
 //   HuggingFace HF_MODEL          openai/gpt-oss-120b (uses the account's monthly credit)
 
@@ -20,6 +24,7 @@ type Result = { text: string; provider: string; usage: Usage; model?: string };
 
 const DEFAULT_MODELS = {
     groq: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+    gemini: ['gemini-3-flash-preview', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
     openrouter: [
         'nvidia/nemotron-3-ultra-550b-a55b:free',
         'nvidia/nemotron-3.5-super-vl:free',
@@ -85,6 +90,12 @@ export async function generateAI(opts: { system: string; messages: Msg[]; maxTok
             models: modelList(env.GROQ_MODEL, DEFAULT_MODELS.groq),
         },
         {
+            name: 'gemini',
+            key: env.GEMINI_API_KEY,
+            url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+            models: modelList(env.GEMINI_MODEL, DEFAULT_MODELS.gemini),
+        },
+        {
             name: 'openrouter',
             key: env.OPENROUTER_API_KEY,
             // Was once 'https://api.openrouter.ai/...', a host that doesn't resolve.
@@ -102,7 +113,7 @@ export async function generateAI(opts: { system: string; messages: Msg[]; maxTok
         },
     ].filter((p) => !!p.key);
 
-    const wanted = preferred === 'genkit' ? 'groq' : preferred === 'hf' ? 'huggingface' : preferred;
+    const wanted = preferred === 'genkit' ? 'groq' : preferred === 'hf' ? 'huggingface' : preferred === 'google' ? 'gemini' : preferred;
     const order = [...providers.filter((p) => p.name === wanted), ...providers.filter((p) => p.name !== wanted)];
     if (order.length === 0) {
         throw new Error('No AI provider is configured. Set GROQ_API_KEY, OPENROUTER_API_KEY or HF_TOKEN.');
@@ -142,11 +153,12 @@ export async function generateAIWithTools(opts: {
     const { system, tools, runTool, maxSteps = 6, maxTokens = 1200 } = opts;
     const env = process.env;
     const preferred = (env.AI_PROVIDER || '').toLowerCase();
-    // Tool calling works reliably on Groq's gpt-oss and qwen models; the
-    // OpenRouter free models are tried next. (Hugging Face is left out here:
+    // Tool calling works on Groq's gpt-oss/qwen and Gemini Flash; the
+    // OpenRouter free models are tried after them. (Hugging Face is left out here:
     // its credit runs out fast with multi-step calls.)
     const providers = [
         { name: 'groq', key: env.GROQ_API_KEY, url: 'https://api.groq.com/openai/v1/chat/completions', models: modelList(env.GROQ_MODEL, DEFAULT_MODELS.groq) },
+        { name: 'gemini', key: env.GEMINI_API_KEY, url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models: modelList(env.GEMINI_MODEL, DEFAULT_MODELS.gemini) },
         { name: 'openrouter', key: env.OPENROUTER_API_KEY, url: `${env.OPENROUTER_BASE_URL || env.NEXT_PUBLIC_OPENROUTER_BASE_URL || 'https://openrouter.ai/api'}/v1/chat/completions`, models: modelList(env.OPENROUTER_MODEL || env.NEXT_PUBLIC_OPENROUTER_MODEL, DEFAULT_MODELS.openrouter) },
     ].filter((p) => !!p.key);
     const order = [...providers.filter((p) => p.name === preferred), ...providers.filter((p) => p.name !== preferred)];
@@ -160,6 +172,7 @@ export async function generateAIWithTools(opts: {
         for (const model of p.models) {
             const convo: any[] = [...base];
             const toolCalls: string[] = [];
+            const said: string[] = [];
             const usage = { tokensIn: 0, tokensOut: 0 };
             try {
                 let retried = false;
@@ -178,12 +191,15 @@ export async function generateAIWithTools(opts: {
                             // On the last round, force a written answer.
                             ...(lastStep ? {} : { tools, tool_choice: 'auto' }),
                         }),
-                        signal: AbortSignal.timeout(60_000),
+                        // Gemini models under heavy load can hang; move on sooner.
+                        signal: AbortSignal.timeout(p.name === 'gemini' ? 35_000 : 60_000),
                     });
                     const raw = await resp.text();
                     // Per-minute limit hit: if the wait is short, wait once and redo this round.
                     if (resp.status === 429 && !retried) {
-                        const wait = Number(resp.headers.get('retry-after')) || Number(raw.match(/try again in ([\d.]+)s/)?.[1]);
+                        const wait = Number(resp.headers.get('retry-after'))
+                            || Number(raw.match(/try again in ([\d.]+)s/)?.[1])
+                            || Number(raw.match(/"retryDelay":\s*"([\d.]+)s"/)?.[1]); // Gemini
                         if (wait > 0 && wait <= 15) {
                             retried = true;
                             await new Promise((r) => setTimeout(r, Math.ceil(wait * 1000) + 250));
@@ -199,10 +215,14 @@ export async function generateAIWithTools(opts: {
                     const calls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
 
                     if (calls.length === 0) {
-                        const text = String(msg.content ?? '').trim();
+                        const last = String(msg.content ?? '').trim();
+                        // Some models (Gemini) write part of the answer in the same
+                        // turn as a look-up; keep that text instead of dropping it.
+                        const text = [...said, last].filter(Boolean).join('\n\n').trim();
                         if (!text) throw new Error(`${p.name} ${model} returned an empty answer`);
                         return { text, provider: p.name, model, usage, toolCalls };
                     }
+                    if (String(msg.content ?? '').trim().length > 40) said.push(String(msg.content).trim());
 
                     convo.push({ role: 'assistant', content: msg.content ?? '', tool_calls: calls });
                     for (const call of calls.slice(0, 6)) {
