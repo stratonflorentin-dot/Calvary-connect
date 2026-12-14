@@ -440,9 +440,21 @@ export function computeBusinessMetrics(ctx: any) {
   const pipelineValueByCurrency = sumByCurrency(openQuotations, (q) => q.total_amount ?? q.amount ?? 0);
   const quotationConversionRate = quotations.length > 0 ? Number(((acceptedQuotations.length / quotations.length) * 100).toFixed(1)) : null;
 
-  const totalFuelCost = (ctx.fuelLogs || []).reduce((s: number, f: any) => s + (Number(f.total_cost) || 0), 0);
-  const totalFuelLiters = (ctx.fuelLogs || []).reduce((s: number, f: any) => s + (Number(f.litres) || 0), 0);
-  const fuelLitersThisMonth = (ctx.fuelLogs || []).filter((f: any) => isThisMonth(f.date)).reduce((s: number, f: any) => s + (Number(f.litres) || 0), 0);
+  // Fuel logs store their date in fuel_date (the old code read f.date, so
+  // "litres this month" was always 0). Cost falls back to litres x price
+  // when total_cost is blank. Only the latest 200 fills are loaded here, so
+  // the headline figure is the last 30 days, not an all-time total.
+  const fuelDate = (f: any) => f.fuel_date ?? f.date ?? f.created_at;
+  const fuelLitres = (f: any) => Number(f.litres ?? f.liters ?? 0) || 0;
+  const fuelCost = (f: any) => Number(f.total_cost) || fuelLitres(f) * (Number(f.cost_per_litre) || 0);
+  const since30 = Date.now() - 30 * 864e5;
+  const fuel30 = (ctx.fuelLogs || []).filter((f: any) => fuelDate(f) && new Date(fuelDate(f)).getTime() >= since30);
+  const totalFuelCost = (ctx.fuelLogs || []).reduce((s: number, f: any) => s + fuelCost(f), 0);
+  const totalFuelLiters = (ctx.fuelLogs || []).reduce((s: number, f: any) => s + fuelLitres(f), 0);
+  const fuelLitersThisMonth = (ctx.fuelLogs || []).filter((f: any) => isThisMonth(fuelDate(f))).reduce((s: number, f: any) => s + fuelLitres(f), 0);
+  const fuelCost30d = Math.round(fuel30.reduce((s: number, f: any) => s + fuelCost(f), 0));
+  const fuelLitres30d = Math.round(fuel30.reduce((s: number, f: any) => s + fuelLitres(f), 0));
+  const fuelFills30d = fuel30.length;
   const totalMaintenanceCost = (ctx.maintenance || []).filter((m: any) => m.status === 'completed').reduce((s: number, m: any) => s + (Number(m.cost) || 0), 0);
   const inUseVehicles = (ctx.vehicles || []).filter((v: any) => v.status === 'in_use').length;
   const expiringContracts = (ctx.contracts || []).filter((c: any) => {
@@ -476,6 +488,9 @@ export function computeBusinessMetrics(ctx: any) {
     totalFuelCost,
     totalFuelLiters,
     fuelLitersThisMonth,
+    fuelCost30d,
+    fuelLitres30d,
+    fuelFills30d,
     totalMaintenanceCost,
     activeContracts: (ctx.contracts || []).filter((c: any) => c.status === 'active').length,
     expiringContracts: expiringContracts.length,

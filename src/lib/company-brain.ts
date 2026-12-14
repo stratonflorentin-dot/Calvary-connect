@@ -9,6 +9,7 @@ import SYSTEM_PROMPT from '@/ai/flows/company-chat.server';
 import { computeBusinessMetrics, getFleetContext } from '@/lib/ai-database-context';
 import { generateAI, generateAIWithTools } from '@/lib/ai-provider';
 import { AI_TOOLS, runAiTool, type AiAction, type AiPage } from '@/lib/ai-tools';
+import { guardAnswer } from '@/lib/ai-answer-guard';
 
 export interface BrainProfile { id: string; name?: string | null; email?: string | null; role?: string | null }
 export interface BrainTurn { role: 'user' | 'model'; text: string }
@@ -62,6 +63,7 @@ export async function askCompanyBrain(opts: {
         expiringContracts: computed.expiringContracts,
         overdueMaintenanceCount: computed.overdueMaintenanceCount,
         totalFuelCost: computed.totalFuelCost,
+        fuel30d: { cost: computed.fuelCost30d, litres: computed.fuelLitres30d, fills: computed.fuelFills30d },
         monthlyTrips: computed.deliveredTripsThisMonthCount,
         openQuotations: computed.openQuotationsCount,
         overdueReceivables: computed.overdueReceivablesByCurrency,
@@ -90,8 +92,12 @@ export async function askCompanyBrain(opts: {
     // No provider could use tools: answer from the snapshot instead.
     const result = smart ?? (await generateAI({ system: SYSTEM_PROMPT(liveMetrics, dbContext, identity) + focusBlock, messages }));
 
+    // Turn button requests written as text into real (permission-checked)
+    // buttons, and drop claims of buttons that don't exist.
+    const text = await guardAnswer(result.text, (args) => runAiTool(toolCtx, 'propose_action', args), () => actions.length);
+
     return {
-        text: result.text,
+        text,
         provider: (result as any).model ? `${result.provider} (${(result as any).model})` : result.provider,
         actions,
         lookedUp: smart?.toolCalls ?? [],

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { PageHeader, SectionCard, StatCard, DataTable, StatusBadge } from "@/components/shell";
@@ -71,6 +71,8 @@ export default function CustomerInvoicesPage() {
   const { toast } = useToast();
   const { user } = useSupabase();
   const { role } = useRole();
+  // One key per payment submission: a double-click or retry can't post it twice.
+  const payKeyRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [search, setSearch] = useState("");
@@ -418,8 +420,10 @@ export default function CustomerInvoicesPage() {
           invoicePaidAmount: prevPaid,
           amount: amt,
         }],
+        idempotencyKey: (payKeyRef.current ??= crypto.randomUUID()),
         createdBy: user?.id,
       });
+      payKeyRef.current = null; // next submission gets a new key
     } catch (err: any) {
       toast({ title: "Payment failed", description: err?.message ?? "Unknown error", variant: "destructive" });
       return;

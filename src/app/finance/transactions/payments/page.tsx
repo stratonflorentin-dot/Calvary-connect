@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { useSupabase } from "@/components/supabase-provider";
 import { useRole } from "@/hooks/use-role";
@@ -48,6 +48,8 @@ export default function PaymentsPage() {
   const { toast } = useToast();
   const { user } = useSupabase();
   const { role } = useRole();
+  // One key per payment submission: a double-click or retry can't post it twice.
+  const payKeyRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [payments, setPayments] = useState<any[]>([]);
   const [allocatedByPayment, setAllocatedByPayment] = useState<Map<string, number>>(new Map());
@@ -197,8 +199,10 @@ export default function PaymentsPage() {
           invoicePaidAmount: Number(a.inv.paid_amount ?? 0),
           amount: a.amt,
         })),
+        idempotencyKey: (payKeyRef.current ??= crypto.randomUUID()),
         createdBy: user?.id,
       });
+      payKeyRef.current = null; // next submission gets a new key
 
       await load();
       setModalOpen(false);

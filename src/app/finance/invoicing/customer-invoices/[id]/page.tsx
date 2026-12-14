@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
@@ -52,6 +52,8 @@ export default function CustomerInvoiceDetailPage() {
   const [payments, setPayments] = useState<any[]>([]);
   const [bankAccounts, setBankAccounts] = useState<any[]>([]);
   const [fxRate, setFxRate] = useState<number | null>(null);
+  // One key per payment submission: a double-click or retry can't post it twice.
+  const payKeyRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const [printing, setPrinting] = useState(false);
@@ -227,8 +229,10 @@ export default function CustomerInvoiceDetailPage() {
           invoicePaidAmount: prevPaid,
           amount: amt,
         }],
+        idempotencyKey: (payKeyRef.current ??= crypto.randomUUID()),
         createdBy: user?.id,
       });
+      payKeyRef.current = null; // next submission gets a new key
       const newPaid = prevPaid + result.allocatedTotal;
       toast({ variant: newPaid >= total - 0.01 ? "success" : "default", title: newPaid >= total - 0.01 ? "Fully paid" : "Partial payment recorded", description: `${fmt(amt, currency)} · balance ${fmt(Math.max(0, total - newPaid), currency)}` });
       setPaying(false);

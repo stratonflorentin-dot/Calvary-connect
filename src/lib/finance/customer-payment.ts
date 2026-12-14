@@ -36,6 +36,15 @@ export interface CreateCustomerPaymentInput {
   notes?: string | null;
   allocations: PaymentAllocationInput[];
   createdBy?: string | null;
+  /** Make once per form submission (not per click) so a retry or
+   *  double-click returns the same payment instead of posting twice. */
+  idempotencyKey?: string;
+}
+
+/** PostgREST answers this when an RPC does not exist yet (migration not run). */
+export function isMissingFunction(err: unknown): boolean {
+  const e = err as { code?: string; message?: string } | null;
+  return e?.code === "PGRST202" || /could not find the function/i.test(e?.message ?? "");
 }
 
 export interface CreateCustomerPaymentResult {
@@ -49,6 +58,7 @@ export interface CreateCustomerPaymentResult {
 
 export async function createCustomerPayment(input: CreateCustomerPaymentInput): Promise<CreateCustomerPaymentResult> {
   const { customerId, customerName, bankAccountId, amount, currency, paymentDate, method, notes, allocations, createdBy } = input;
+  const idempotencyKey = input.idempotencyKey ?? crypto.randomUUID();
 
   if (!customerId) throw new Error("A customer is required.");
   if (!bankAccountId) throw new Error("Choose which bank account received this payment.");
@@ -60,18 +70,80 @@ export async function createCustomerPayment(input: CreateCustomerPaymentInput): 
     throw new Error("Allocated more than the payment amount. Reduce an allocation or increase the payment amount.");
   }
 
+  const referenceLabel = allocatedInvoices.length === 0
+    ? null
+    : allocatedInvoices.length <= 3
+      ? allocatedInvoices.map((a) => a.invoiceNumber).join(", ")
+      : `${allocatedInvoices.length} invoices`;
+
+  // One database step (migration 155): the bank deposit, journal, payment
+  // record, allocations and invoice balances all succeed or none do, and the
+  // invoice balance is computed from the database, not from what this page
+  // loaded earlier.
+  let payment: { id: string; payment_number: string | null; bank_transaction_id: string | null; journal_entry_id: string | null };
+  const { data: rpcData, error: rpcError } = await supabase.rpc("record_customer_payment", {
+    p_customer_id: customerId,
+    p_customer_name: customerName,
+    p_bank_account_id: bankAccountId,
+    p_amount: amount,
+    p_currency: currency,
+    p_payment_date: paymentDate,
+    p_method: method,
+    p_notes: notes || null,
+    p_allocations: allocatedInvoices.map((a) => ({ invoice_id: a.invoiceId, amount: a.amount })),
+    p_idempotency_key: idempotencyKey,
+  });
+  if (!rpcError) {
+    payment = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+  } else if (isMissingFunction(rpcError)) {
+    payment = await legacyCreatePayment(input, allocatedInvoices, referenceLabel, idempotencyKey);
+  } else {
+    throw rpcError;
+  }
+  const paymentNumber = payment.payment_number;
+
+  await AuditTrailService.log({
+    user_id: createdBy ?? undefined,
+    module: "finance",
+    action: "create",
+    entity_type: "payment",
+    entity_id: payment.id,
+    new_value: { amount, currency, allocated: allocatedTotal, unallocated: amount - allocatedTotal },
+    description: `Payment ${paymentNumber ?? ""} of ${formatCurrency(amount, currency)} recorded from ${customerName}${allocatedInvoices.length > 0 ? ` — allocated to ${referenceLabel}` : " — not yet allocated"}`,
+  });
+
+  logCustomerActivity({
+    customerId,
+    activityType: "payment",
+    description: `Payment ${paymentNumber ?? ""} received${referenceLabel ? ` for ${referenceLabel}` : ""}`,
+    amount,
+    createdBy,
+  });
+
+  return {
+    paymentId: payment.id,
+    paymentNumber: paymentNumber ?? null,
+    bankTransactionId: payment.bank_transaction_id ?? null,
+    journalEntryId: payment.journal_entry_id ?? null,
+    allocatedTotal,
+    unallocated: Math.max(0, amount - allocatedTotal),
+  };
+}
+
+/** Used only until migration 155 is run in Supabase. Not all-or-nothing. */
+async function legacyCreatePayment(
+  input: CreateCustomerPaymentInput,
+  allocatedInvoices: PaymentAllocationInput[],
+  referenceLabel: string | null,
+  idempotencyKey: string,
+) {
+  const { customerId, customerName, bankAccountId, amount, currency, paymentDate, method, notes, createdBy } = input;
   // Same Accounts Receivable lookup postJournalEntry() already uses —
   // resolved once here instead of duplicated per caller.
   const contraCode = await resolveReceivableAccountCode(currency);
   if (!contraCode) {
     throw new Error(`No "Accounts Receivable" account exists in ${currency} — add one to the Chart of Accounts first.`);
   }
-
-  const referenceLabel = allocatedInvoices.length === 0
-    ? null
-    : allocatedInvoices.length <= 3
-      ? allocatedInvoices.map((a) => a.invoiceNumber).join(", ")
-      : `${allocatedInvoices.length} invoices`;
 
   // Atomically deposits into bank_accounts.current_balance and posts the
   // balanced journal entry (migration 035) — the same primitive every
@@ -88,7 +160,7 @@ export async function createCustomerPayment(input: CreateCustomerPaymentInput): 
     p_reference_id: customerId,
     p_transaction_date: paymentDate,
     p_contra_account_code: contraCode,
-    p_idempotency_key: crypto.randomUUID(),
+    p_idempotency_key: idempotencyKey,
   });
   if (txError) throw txError;
   const bankTxnRow = Array.isArray(bankTxn) ? bankTxn[0] : bankTxn;
@@ -133,41 +205,19 @@ export async function createCustomerPayment(input: CreateCustomerPaymentInput): 
     // used to, so unifying onto this one path doesn't drop those fields.
     for (const a of allocatedInvoices) {
       if (currency !== a.invoiceCurrency) continue;
-      const newPaid = Number(a.invoicePaidAmount ?? 0) + a.amount;
+      // Re-read the balance now rather than trusting the page's copy.
+      const { data: fresh } = await supabase.from("invoices").select("paid_amount").eq("id", a.invoiceId).single();
+      const newPaid = Number(fresh?.paid_amount ?? a.invoicePaidAmount ?? 0) + a.amount;
       const isPaid = newPaid >= a.invoiceTotal - 0.01;
-      await supabase.from("invoices").update({
+      const { error: invError } = await supabase.from("invoices").update({
         paid_amount: newPaid,
         status: isPaid ? "paid" : "partial",
         payment_method: method,
         ...(isPaid ? { paid_at: new Date().toISOString() } : {}),
       }).eq("id", a.invoiceId);
+      if (invError) throw invError;
     }
   }
 
-  await AuditTrailService.log({
-    user_id: createdBy ?? undefined,
-    module: "finance",
-    action: "create",
-    entity_type: "payment",
-    entity_id: payment.id,
-    new_value: { amount, currency, allocated: allocatedTotal, unallocated: amount - allocatedTotal },
-    description: `Payment ${paymentNumber ?? ""} of ${formatCurrency(amount, currency)} recorded from ${customerName}${allocatedInvoices.length > 0 ? ` — allocated to ${referenceLabel}` : " — not yet allocated"}`,
-  });
-
-  logCustomerActivity({
-    customerId,
-    activityType: "payment",
-    description: `Payment ${paymentNumber ?? ""} received${referenceLabel ? ` for ${referenceLabel}` : ""}`,
-    amount,
-    createdBy,
-  });
-
-  return {
-    paymentId: payment.id,
-    paymentNumber: paymentNumber ?? null,
-    bankTransactionId: bankTxnRow?.id ?? null,
-    journalEntryId: bankTxnRow?.journal_entry_id ?? null,
-    allocatedTotal,
-    unallocated: Math.max(0, amount - allocatedTotal),
-  };
+  return payment as { id: string; payment_number: string | null; bank_transaction_id: string | null; journal_entry_id: string | null };
 }

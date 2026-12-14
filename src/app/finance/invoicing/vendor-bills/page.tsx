@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import {
   summarizeByCurrency,
 } from "@/lib/finance/aging";
 import { normalizeCurrency, sortCurrencyKeys } from "@/lib/finance/multi-currency";
+import { isMissingFunction } from "@/lib/finance/customer-payment";
 import { resolvePayableAccountCode } from "@/lib/finance/ar-ap-accounts";
 import {
   Building2,
@@ -62,6 +63,8 @@ function within7Days(due: string | null | undefined): boolean {
 export default function VendorBillsPage() {
   const { toast } = useToast();
   const { user } = useSupabase();
+  // One key per payment submission: a double-click or retry can't post it twice.
+  const payKeyRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [bills, setBills] = useState<any[]>([]);
   const [search, setSearch] = useState("");
@@ -227,6 +230,63 @@ export default function VendorBillsPage() {
     }
   };
 
+  // Pays one bill. Uses the one-step database function from migration 155
+  // (bank, journal, payment record and bill balance together, checked
+  // against the balance in the database). Until that migration is run it
+  // falls back to the older steps, which now refuse to post without an
+  // Accounts Payable account and no longer overwrite the bill's own journal
+  // entry link.
+  const payBill = async (bill: any, amount: number, method: string, key: string) => {
+    const { error: rpcError } = await supabase.rpc("record_bill_payment", {
+      p_bill_id: bill.id,
+      p_bank_account_id: payBankAccountId,
+      p_amount: amount,
+      p_method: method,
+      p_payment_date: new Date().toISOString().slice(0, 10),
+      p_reference: bill.invoice_number ?? null,
+      p_idempotency_key: key,
+    });
+    if (!rpcError) return;
+    if (!isMissingFunction(rpcError)) throw rpcError;
+
+    const { data: fresh, error: readError } = await supabase
+      .from("invoices").select("paid_amount, total_amount, amount, currency").eq("id", bill.id).single();
+    if (readError) throw readError;
+    const total = Number(fresh.total_amount ?? fresh.amount ?? 0);
+    const prevPaid = Number(fresh.paid_amount ?? 0);
+    if (amount > total - prevPaid + 0.01) {
+      throw new Error(`Only ${fmt(total - prevPaid, fresh.currency)} is left to pay on this bill.`);
+    }
+    const currency = fresh.currency || "TZS";
+    const contraCode = await resolvePayableAccountCode(currency);
+    if (!contraCode) {
+      throw new Error(`No "Accounts Payable" account exists in ${currency} — add one to the Chart of Accounts first.`);
+    }
+    const { error: txError } = await supabase.rpc("post_bank_transaction", {
+      p_bank_account_id: payBankAccountId,
+      p_amount: amount,
+      p_direction: "out",
+      p_transaction_type: "withdrawal",
+      p_currency: currency,
+      p_description: `Vendor bill payment ${bill.invoice_number} - ${bill.vendor ?? bill.customer_name ?? ""}`,
+      p_reference: bill.invoice_number,
+      p_reference_type: "invoice",
+      p_reference_id: bill.id,
+      p_contra_account_code: contraCode,
+      p_idempotency_key: key,
+    });
+    if (txError) throw txError;
+    const newPaid = prevPaid + amount;
+    const isPaid = newPaid >= total - 0.01;
+    const { error } = await supabase.from("invoices").update({
+      paid_amount: newPaid,
+      status: isPaid ? "paid" : "partial",
+      ...(isPaid ? { paid_at: new Date().toISOString() } : {}),
+      payment_method: method,
+    }).eq("id", bill.id);
+    if (error) throw error;
+  };
+
   const recordPayment = async () => {
     if (!paying) return;
     const amt = Number(payAmount);
@@ -239,48 +299,14 @@ export default function VendorBillsPage() {
       return;
     }
     const total = Number(paying.total_amount ?? paying.amount ?? 0);
-    const prevPaid = Number(paying.paid_amount ?? 0);
-    const newPaid = prevPaid + amt;
-    const newStatus = newPaid >= total ? "paid" : "partial";
+    const newPaid = Number(paying.paid_amount ?? 0) + amt;
+    const newStatus = newPaid >= total - 0.01 ? "paid" : "partial";
 
-    // Atomically deducts bank_accounts.current_balance and records the
-    // bank_transactions row (post_bank_transaction, migration 035) before
-    // touching the invoice — previously this page never moved money at all.
-    // p_contra_account_code was missing entirely — the bank's operational
-    // balance moved correctly, but with no contra account the GL side
-    // (Accounts Payable) never got debited down, same "balance moves but
-    // the ledger doesn't" gap fixed for expenses earlier this session.
-    const contraCode = await resolvePayableAccountCode(paying.currency || "TZS");
-    const { data: txn, error: txError } = await supabase.rpc("post_bank_transaction", {
-      p_bank_account_id: payBankAccountId,
-      p_amount: amt,
-      p_direction: "out",
-      p_transaction_type: "withdrawal",
-      p_currency: paying.currency,
-      p_description: `Vendor bill payment ${paying.invoice_number} - ${paying.vendor ?? paying.customer_name ?? ""}`,
-      p_reference: paying.invoice_number,
-      p_reference_type: "invoice",
-      p_reference_id: paying.id,
-      p_contra_account_code: contraCode ?? undefined,
-      p_idempotency_key: crypto.randomUUID(),
-    });
-    if (txError) {
-      toast({ title: "Payment failed", description: txError.message, variant: "destructive" });
-      return;
-    }
-
-    const { error } = await supabase
-      .from("invoices")
-      .update({
-        paid_amount: newPaid,
-        status: newStatus,
-        paid_at: newStatus === "paid" ? new Date().toISOString() : paying.paid_at,
-        payment_method: payMethod,
-        journal_entry_id: (txn as any)?.journal_entry_id ?? paying.journal_entry_id,
-      })
-      .eq("id", paying.id);
-    if (error) {
-      toast({ title: "Payment failed", description: error.message, variant: "destructive" });
+    try {
+      await payBill(paying, amt, payMethod, (payKeyRef.current ??= crypto.randomUUID()));
+      payKeyRef.current = null;
+    } catch (err: any) {
+      toast({ title: "Payment failed", description: err?.message ?? String(err), variant: "destructive" });
       return;
     }
 
@@ -310,45 +336,23 @@ export default function VendorBillsPage() {
       toast({ title: "Select a bank account first", description: "Use the Pay dialog on any bill to pick an account, then retry the batch.", variant: "destructive" });
       return;
     }
-    const method = window.prompt("Payment method for the pay run (bank_transfer / cheque / cash)?", "bank_transfer") ?? "bank_transfer";
+    // Uses the payment method last chosen in the Pay dialog (default: bank transfer).
+    const method = payMethod || "bank_transfer";
     let paidCount = 0;
     let skippedCount = 0;
     for (const bill of filtered.filter((b) => selectedIds.has(b.id))) {
       const total = Number(bill.total_amount ?? bill.amount ?? 0);
-      const prevPaid = Number(bill.paid_amount ?? 0);
-      const balance = total - prevPaid;
+      const balance = total - Number(bill.paid_amount ?? 0);
       if (balance <= 0) continue;
-
-      // Atomically deducts bank_accounts.current_balance per bill (migration
-      // 035) — skip (don't mark paid) any bill whose payment fails to post,
-      // e.g. insufficient exchange-rate data for its currency.
-      const contraCode = await resolvePayableAccountCode(bill.currency || "TZS");
-      const { data: txn, error: txError } = await supabase.rpc("post_bank_transaction", {
-        p_bank_account_id: payBankAccountId,
-        p_amount: balance,
-        p_direction: "out",
-        p_transaction_type: "withdrawal",
-        p_currency: bill.currency,
-        p_description: `Batch vendor bill payment ${bill.invoice_number} - ${bill.vendor ?? bill.customer_name ?? ""}`,
-        p_reference: bill.invoice_number,
-        p_reference_type: "invoice",
-        p_reference_id: bill.id,
-        p_contra_account_code: contraCode ?? undefined,
-        p_idempotency_key: crypto.randomUUID(),
-      });
-      if (txError) {
-        console.error("[runPayBatch]", bill.id, txError);
+      try {
+        await payBill(bill, balance, method, crypto.randomUUID());
+      } catch (err) {
+        // Skip (don't mark paid) any bill whose payment fails, e.g. a
+        // missing exchange rate or Payable account for its currency.
+        console.error("[runPayBatch]", bill.id, err);
         skippedCount += 1;
         continue;
       }
-
-      await supabase.from("invoices").update({
-        paid_amount: total,
-        status: "paid",
-        paid_at: new Date().toISOString(),
-        payment_method: method,
-        journal_entry_id: (txn as any)?.journal_entry_id ?? bill.journal_entry_id,
-      }).eq("id", bill.id);
       await AuditTrailService.log({
         user_id: user?.id,
         module: "finance",

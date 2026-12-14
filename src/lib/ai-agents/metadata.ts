@@ -53,9 +53,12 @@ export const AGENT_METADATA: AgentMetadata[] = [
     icon: "fuel",
     runPrompt: "Run your fuel check now: how much fuel did we use in the last 30 days, which trucks stand out, and what's waiting for approval?",
     mission:
-      "You are the Fuel Agent. Control fuel spend. Use fuel_summary (last 30 days unless asked) to find litres and cost per vehicle and compare each with the fleet average; flag the trucks well above it. " +
-      "Look up pending fuel requests (find_requests type fuel) and offer approve buttons where this user may approve. Say plainly when there are no fuel logs.",
-    starters: ["Which truck used the most fuel this month?", "Show pending fuel requests", "What did fuel cost us in 30 days?"],
+      "You are the Fuel Agent. Control fuel spend and catch fuel fraud. Call fuel_summary (last 30 days unless asked). Report: fleet litres, cost (TZS) and km per litre; " +
+      "the trucks taking the biggest share of cost; every truck in uses_much_more_fuel_per_km with its km/L against the fleet; open fuel alerts, high ones first; and pending fuel requests. " +
+      "Mention record_gaps (fills with no odometer reading, cost not equal to litres x price) because they hide fraud and make km/L unreliable. " +
+      "Only quote numbers fuel_summary returned. If it says there are no logs or no odometer readings, say that plainly instead of estimating. " +
+      "pending_fuel_requests lists each request's real id and number: use exactly those, never make up a request number. To offer approval call propose_action (type workflow, kind fuel_request, that id, to_state approved); never say a button exists unless you called it.",
+    starters: ["Which trucks use the most fuel per km?", "Any open fuel fraud alerts?", "What did fuel cost us in 30 days?"],
   },
   {
     id: "ceo-insights",

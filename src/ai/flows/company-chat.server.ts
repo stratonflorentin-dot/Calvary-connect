@@ -80,7 +80,7 @@ Today: ${new Date().toISOString().slice(0, 10)}
 Active contracts: ${liveMetrics.activeContracts ?? 'N/A'}
 Expiring contracts (30 days): ${liveMetrics.expiringContracts ?? 'N/A'}
 Overdue maintenance: ${liveMetrics.overdueMaintenanceCount ?? 'N/A'}
-Total fuel spend: ${money(liveMetrics.totalFuelCost)}
+Fuel, last 30 days: ${liveMetrics.fuel30d ? `TZS ${money(liveMetrics.fuel30d.cost)}, ${money(liveMetrics.fuel30d.litres)} L, ${liveMetrics.fuel30d.fills} fills` : 'not recorded'} (quick figure; for any fuel question call fuel_summary, which has per-truck km/L and alerts)
 
 === FORECAST MODEL (3-MONTH HORIZON) ===
 Use the live forecast inputs supplied in 'liveMetrics' when available. If missing, fall back to computed business metrics from computeBusinessMetrics(dbContext).

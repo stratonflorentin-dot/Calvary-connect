@@ -118,7 +118,7 @@ export const AI_TOOLS = [
     type: 'function',
     function: {
       name: 'fuel_summary',
-      description: 'Fuel use and cost over the last N days, per vehicle, from fuel logs.',
+      description: 'Fuel over the last N days from fuel logs: fleet totals, per-truck litres, cost, price per litre, distance and km per litre, trucks using much more fuel per km than the fleet, open fuel alerts (possible fraud), pending fuel requests, and gaps in the records. Amounts are TZS.',
       parameters: {
         type: 'object',
         properties: {
@@ -433,27 +433,126 @@ async function findRequests(ctx: AiToolContext, a: any) {
   return { type: a.type, count: out.length, requests: out };
 }
 
+// Fuel logs: litres, cost_per_litre, total_cost, fuel_date, and an odometer
+// reading before/after the fill (after - before = km since the previous fill,
+// the same rule the fuel fraud checks use). Amounts are TZS on the fuel page.
+const MAX_KM_BETWEEN_FILLS = 3000;
+
 async function fuelSummary(ctx: AiToolContext, a: any) {
   const days = clamp(a.days, 30, 365);
   const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
-  const [logs, names] = await Promise.all([
-    rows(ctx.db, 'fuel_logs', (q) => q.gte('fuel_date', since).order('fuel_date', { ascending: false }), 1000)
-      .catch(() => rows(ctx.db, 'fuel_logs', (q) => q.order('created_at', { ascending: false }), 1000)),
+  const today = new Date().toISOString().slice(0, 10);
+  const [logs, names, anomalies, requests] = await Promise.all([
+    // No silent fallback to all-time logs: a wrong period is worse than an error.
+    rows(ctx.db, 'fuel_logs', (q) => q.gte('fuel_date', since).order('fuel_date', { ascending: true }), 3000),
     nameMaps(ctx.db),
+    rows(ctx.db, 'fuel_anomalies', (q) => q.eq('status', 'open').order('created_at', { ascending: false }), 200).catch(() => null),
+    rows(ctx.db, 'fuel_requests', (q) => q.eq('status', 'pending'), 200).catch(() => null),
   ]);
-  const per = new Map<string, { plate: string; litres: number; cost: number; fills: number }>();
+
+  const want = a.vehicle ? String(a.vehicle).toLowerCase().replace(/\s+/g, '') : null;
+  const plateOf = (id: any) => (id ? names.plate.get(id) : undefined) ?? 'no truck recorded';
+  const matches = (id: any) => !want || plateOf(id).toLowerCase().replace(/\s+/g, '').includes(want);
+
+  type Agg = { plate: string; fills: number; litres: number; cost: number; km: number; litresWithKm: number; last: string | undefined };
+  const per = new Map<string, Agg>();
+  const gaps = { no_odometer: 0, odometer_backwards: 0, no_cost: 0, cost_not_litres_x_price: 0, no_truck: 0 };
   for (const l of logs) {
-    const plate = names.plate.get(l.vehicle_id) ?? 'unknown';
-    if (a.vehicle && !plate.toLowerCase().includes(String(a.vehicle).toLowerCase())) continue;
-    const e = per.get(plate) ?? { plate, litres: 0, cost: 0, fills: 0 };
-    e.litres += Number(l.litres ?? l.liters ?? l.quantity) || 0;
-    e.cost += Number(l.total_cost ?? l.cost ?? l.amount) || 0;
-    e.fills += 1;
+    if (!matches(l.vehicle_id)) continue;
+    const plate = plateOf(l.vehicle_id);
+    if (!l.vehicle_id) gaps.no_truck += 1;
+    const litres = Number(l.litres ?? l.liters) || 0;
+    const price = Number(l.cost_per_litre) || 0;
+    const stated = Number(l.total_cost) || 0;
+    const cost = stated || litres * price;
+    if (!cost) gaps.no_cost += 1;
+    if (stated && price && litres && Math.abs(stated - litres * price) > Math.max(1, stated * 0.01)) gaps.cost_not_litres_x_price += 1;
+    const before = l.odometer_before == null ? null : Number(l.odometer_before);
+    const after = l.odometer_after == null ? null : Number(l.odometer_after);
+    let km = 0;
+    if (before == null || after == null) gaps.no_odometer += 1;
+    else if (after < before) gaps.odometer_backwards += 1;
+    else if (after - before <= MAX_KM_BETWEEN_FILLS) km = after - before;
+    const e = per.get(plate) ?? { plate, fills: 0, litres: 0, cost: 0, km: 0, litresWithKm: 0, last: undefined };
+    e.fills += 1; e.litres += litres; e.cost += cost;
+    if (km > 0 && litres > 0) { e.km += km; e.litresWithKm += litres; }
+    e.last = day(l.fuel_date) ?? e.last;
     per.set(plate, e);
   }
-  const vehicles = [...per.values()].sort((x, y) => y.cost - x.cost).slice(0, 20)
-    .map((v) => ({ ...v, litres: Math.round(v.litres), cost: Math.round(v.cost) }));
-  return { since, days, vehicles, total_litres: vehicles.reduce((s, v) => s + v.litres, 0), total_cost: vehicles.reduce((s, v) => s + v.cost, 0) };
+
+  const all = [...per.values()];
+  const sum = (f: (x: Agg) => number) => all.reduce((t, x) => t + f(x), 0);
+  const fleetLitres = sum((x) => x.litres);
+  const fleetCost = sum((x) => x.cost);
+  const fleetKm = sum((x) => x.km);
+  const fleetLitresWithKm = sum((x) => x.litresWithKm);
+  const fleetKmPerL = fleetLitresWithKm > 0 ? fleetKm / fleetLitresWithKm : null;
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+
+  const vehicles = all.sort((x, y) => y.cost - x.cost).map((v) => {
+    const kmPerL = v.litresWithKm > 0 ? v.km / v.litresWithKm : null;
+    return compact({
+      plate: v.plate,
+      fills: v.fills,
+      litres: Math.round(v.litres),
+      cost_tzs: Math.round(v.cost),
+      price_per_litre: v.litres > 0 ? Math.round(v.cost / v.litres) : undefined,
+      km_driven: v.km > 0 ? Math.round(v.km) : undefined,
+      km_per_litre: kmPerL != null ? r1(kmPerL) : undefined,
+      vs_fleet_km_per_litre_pct: kmPerL != null && fleetKmPerL ? Math.round(((kmPerL - fleetKmPerL) / fleetKmPerL) * 100) : undefined,
+      share_of_fuel_cost_pct: fleetCost > 0 ? Math.round((v.cost / fleetCost) * 100) : undefined,
+      last_fill: v.last,
+    });
+  });
+  // Uses at least 15% more fuel per km than the fleet, on 2+ fills with readings.
+  const thirsty = vehicles.filter((v: any) => v.vs_fleet_km_per_litre_pct != null && v.vs_fleet_km_per_litre_pct <= -15 && (per.get(v.plate)?.litresWithKm ?? 0) > 0 && (per.get(v.plate)?.fills ?? 0) >= 2)
+    .map((v: any) => ({ plate: v.plate, km_per_litre: v.km_per_litre, vs_fleet_pct: v.vs_fleet_km_per_litre_pct }));
+
+  const openAlerts = (anomalies ?? []).filter((x: any) => matches(x.vehicle_id));
+  const pending = (requests ?? []).filter((x: any) => matches(x.vehicle_id));
+
+  return compact({
+    period: `${since} to ${today} (${days} days)`,
+    currency: 'TZS',
+    vehicle_filter: a.vehicle || undefined,
+    note: all.length === 0
+      ? `No fuel logs were recorded in this period${a.vehicle ? ` for "${a.vehicle}"` : ''}. Say so; do not estimate fuel use.`
+      : fleetKmPerL == null ? 'No fills in this period have both odometer readings, so km per litre cannot be worked out. Say so; do not guess it.' : undefined,
+    fleet: {
+      trucks: all.length,
+      fills: sum((x) => x.fills),
+      litres: Math.round(fleetLitres),
+      cost_tzs: Math.round(fleetCost),
+      avg_price_per_litre: fleetLitres > 0 ? Math.round(fleetCost / fleetLitres) : null,
+      km_with_readings: Math.round(fleetKm),
+      km_per_litre: fleetKmPerL != null ? r1(fleetKmPerL) : null,
+    },
+    vehicles: vehicles.slice(0, 25),
+    more_vehicles_not_listed: vehicles.length > 25 ? vehicles.length - 25 : undefined,
+    uses_much_more_fuel_per_km: thirsty.length ? thirsty : undefined,
+    open_fuel_alerts: anomalies === null ? 'could not be read' : {
+      count: openAlerts.length,
+      high: openAlerts.filter((x: any) => x.severity === 'high').length,
+      latest: openAlerts.slice(0, 6).map((x: any) => compact({ id: x.id, plate: plateOf(x.vehicle_id), type: x.rule_code ?? x.anomaly_type, severity: x.severity, what: x.description, on: day(x.created_at) })),
+    },
+    pending_fuel_requests: requests === null ? 'could not be read' : {
+      count: pending.length,
+      amount_tzs: Math.round(pending.reduce((t: number, x: any) => t + (Number(x.amount) || 0), 0)),
+      // Real numbers and ids, so the answer never has to make one up. To
+      // offer approval: propose_action type workflow, kind fuel_request,
+      // this id, to_state "approved".
+      requests: pending.slice(0, 10).map((x: any) => compact({
+        id: x.id,
+        number: x.request_number ?? undefined,
+        plate: plateOf(x.vehicle_id),
+        driver: x.driver_name ?? (x.driver_id ? names.person.get(x.driver_id) : undefined),
+        amount_tzs: x.amount != null ? Math.round(Number(x.amount)) : undefined,
+        litres: x.litres ?? x.quantity ?? undefined,
+        asked_on: day(x.created_at),
+      })),
+    },
+    record_gaps: Object.values(gaps).some(Boolean) ? compact(Object.fromEntries(Object.entries(gaps).filter(([, n]) => n > 0))) : undefined,
+  });
 }
 
 async function lowStock(ctx: AiToolContext) {

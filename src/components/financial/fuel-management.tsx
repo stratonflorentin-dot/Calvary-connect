@@ -214,13 +214,26 @@ export function FuelManagement() {
       toast({ title: "Missing Fields", description: "Vehicle, litres, and cost are required.", variant: "destructive" });
       return;
     }
+    const litres = parseFloat(form.litres);
+    const costPerLitre = parseFloat(form.cost_per_litre);
+    const totalCost = Math.round(litres * costPerLitre * 100) / 100;
+    const odoBefore = form.odometer_before ? parseFloat(form.odometer_before) : null;
+    const odoAfter = form.odometer_after ? parseFloat(form.odometer_after) : null;
+    // Bad readings here break km-per-litre, the fraud checks and the AI's
+    // fuel answers, so stop them at entry.
+    const problem =
+      !(litres > 0) ? "Litres must be more than 0."
+      : !(costPerLitre > 0) ? "Cost per litre must be more than 0."
+      : form.fuel_date && form.fuel_date > new Date().toISOString().slice(0, 10) ? "The fuel date can't be in the future."
+      : (odoBefore != null && odoBefore < 0) || (odoAfter != null && odoAfter < 0) ? "Odometer readings can't be negative."
+      : odoBefore != null && odoAfter != null && odoAfter < odoBefore ? "The odometer after the fill is lower than before it. Check the readings."
+      : null;
+    if (problem) {
+      toast({ title: "Check the fuel entry", description: problem, variant: "destructive" });
+      return;
+    }
     try {
       setSaving(true);
-      const litres = parseFloat(form.litres);
-      const costPerLitre = parseFloat(form.cost_per_litre);
-      const totalCost = litres * costPerLitre;
-      const odoBefore = form.odometer_before ? parseFloat(form.odometer_before) : null;
-      const odoAfter = form.odometer_after ? parseFloat(form.odometer_after) : null;
 
       const payload = {
         vehicle_id: form.vehicle_id,
