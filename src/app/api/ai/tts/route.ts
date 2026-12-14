@@ -15,7 +15,7 @@ export const runtime = 'nodejs';
 const ELEVEN_VOICE_ID = process.env.ELEVENLABS_VOICE_ID || '21m00Tcm4TlvDq8ikWAM';
 const GROQ_VOICE = process.env.GROQ_TTS_VOICE || 'hannah';
 const GEMINI_VOICE = process.env.GEMINI_TTS_VOICE || 'Kore';
-const GEMINI_MODELS = [...new Set([process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'].filter(Boolean) as string[])];
+const GEMINI_MODELS = [...new Set([process.env.GEMINI_TTS_MODEL, 'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'].filter(Boolean) as string[])];
 
 /** Gemini TTS via the Interactions API. Returns WAV bytes, or null if unavailable. */
 async function geminiSpeech(text: string, swahili: boolean): Promise<Buffer | null> {
