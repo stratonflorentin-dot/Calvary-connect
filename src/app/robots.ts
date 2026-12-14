@@ -9,7 +9,7 @@ const STAFF_PREFIXES = [
   "/reports", "/admin", "/hr", "/sales", "/contracts", "/operations", "/dispatch", "/accountant",
   "/map", "/ai-insights", "/company-ai", "/website", "/bookings", "/customers", "/quotations",
   "/shipments", "/chat", "/email", "/expenses", "/income", "/fuel", "/users", "/audit", "/settings",
-  "/notifications", "/profile", "/driver", "/mechanic", "/management", "/q/", "/proof", "/premium-dashboard",
+  "/notifications", "/profile", "/driver", "/mechanic", "/management", "/q/", "/proof",
 ];
 
 export default function robots(): MetadataRoute.Robots {

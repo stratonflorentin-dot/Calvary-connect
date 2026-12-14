@@ -67,6 +67,11 @@ const nextConfig: NextConfig = {
   // Public website (public/site). On the marketing domain it is the home page;
   // on any host it is also reachable at /site. Staff keep using "/" on the app
   // host. Keep this host list in step with isWebsiteHost() in middleware.ts.
+  // The old "Premium Fleet Command Center" page was removed; send any
+  // saved links or bookmarks to the real dashboard.
+  async redirects() {
+    return [{ source: '/premium-dashboard', destination: '/dashboard', permanent: false }];
+  },
   async rewrites() {
     return {
       beforeFiles: [

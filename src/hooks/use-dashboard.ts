@@ -349,8 +349,7 @@ export function useDashboard(
                     setExpiringDocs(docsData as any);
                 }
 
-                // Pending cash requests — mirrors the query already used on
-                // premium-dashboard/page.tsx. This hook declared the state
+                // Pending cash requests. This hook declared the state
                 // for it (cashRequests/pendingCashRequestsCount, both
                 // exported and consumed by dashboard/page.tsx's banner) but
                 // never actually fetched anything, so the count was always 0
