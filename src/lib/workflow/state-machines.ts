@@ -778,7 +778,9 @@ const cashRequestMachine: StateMachine<CashRequestState> = {
         to: "disbursed",
         intent: "primary",
         description: "Pays out from the chosen account. Posts Dr Driver Float/Staff Advance / Cr Bank.",
-        roles: ["ACCOUNTANT", "ADMIN", "CEO"],
+        // The cashier hands the cash over, so the cashier records the payout.
+        // Approving (above) and retiring (below) stay with finance managers.
+        roles: ["ACCOUNTANT", "ADMIN", "CEO", "CASHIER"],
         guard: ({ entity, payload }) => (payload?.disbursed_from_account_id ?? entity.disbursed_from_account_id ? true : "Choose the account to disburse from."),
       },
     ],

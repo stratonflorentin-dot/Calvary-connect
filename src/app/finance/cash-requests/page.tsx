@@ -16,7 +16,7 @@ import { useSupabase } from "@/components/supabase-provider";
 import { supabase } from "@/lib/supabase";
 import { toast } from "@/hooks/use-toast";
 import { TransitionButtons } from "@/components/workflow/transition-buttons";
-import { applyTransition } from "@/lib/workflow/engine";
+import { applyTransition, availableTransitions } from "@/lib/workflow/engine";
 import { formatCurrency } from "@/components/ui/currency-badge";
 import { ArrowLeft, Loader2, Plus, Trash2, Wallet } from "lucide-react";
 
@@ -260,6 +260,10 @@ export default function CashRequestsPage() {
 
   if (!role) return null;
 
+  // Only offer Disburse / Retire to roles the workflow lets do them.
+  const canDo = (from: string, to: string) =>
+    availableTransitions("cash_request", from, role as any).some((t) => t.to === to);
+
   const pendingCount = requests.filter((r) => r.status === "pending").length;
   const disbursedCount = requests.filter((r) => r.status === "disbursed").length;
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -427,10 +431,10 @@ export default function CashRequestsPage() {
                 )}
 
                 <div className="flex flex-wrap gap-2 pt-2 border-t border-border">
-                  {detail.status === "approved" && (
+                  {detail.status === "approved" && canDo("approved", "disbursed") && (
                     <Button size="sm" onClick={() => setDisburseOpen(true)}>Disburse</Button>
                   )}
-                  {detail.status === "disbursed" && (
+                  {detail.status === "disbursed" && canDo("disbursed", "retired") && (
                     <Button size="sm" onClick={() => setRetireOpen(true)}>Retire</Button>
                   )}
                   <TransitionButtons

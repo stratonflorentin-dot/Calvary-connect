@@ -41,6 +41,13 @@ export interface RouteConfig {
   icon?: any;
   category?: "dashboard" | "sales" | "logistics" | "fleet" | "inventory" | "finance" | "reports" | "people" | "system";
   showInNavigation?: boolean;
+  /**
+   * Roles that get this route in their own sidebar even though
+   * showInNavigation is false. For pages most roles reach through a hub (the
+   * Finance Overview quick-links) but one role can't open that hub, e.g. the
+   * cashier and Cash Requests.
+   */
+  navRoles?: UserRole[];
 }
 
 export const NAVIGATION_CATEGORY_ORDER: NonNullable<RouteConfig["category"]>[] = [
@@ -144,7 +151,7 @@ export const ROUTE_CONFIG: RouteConfig[] = [
   {
     path: "/chat",
     label: "Internal Chat",
-    allowedRoles: ["CEO", "ADMIN", "OPERATOR", "DRIVER", "MECHANIC", "ACCOUNTANT", "HR"],
+    allowedRoles: ["CEO", "ADMIN", "OPERATOR", "DRIVER", "MECHANIC", "ACCOUNTANT", "HR", "CASHIER"],
     category: "logistics",
   },
   {
@@ -334,9 +341,12 @@ export const ROUTE_CONFIG: RouteConfig[] = [
   {
     path: "/finance/cash-requests",
     label: "Cash Requests",
-    allowedRoles: ["CEO", "ADMIN", "OPERATOR", "ACCOUNTANT", "HR", "MECHANIC", "DRIVER", "SALESMAN", "WAREHOUSE_STAFF"],
+    allowedRoles: ["CEO", "ADMIN", "OPERATOR", "ACCOUNTANT", "HR", "MECHANIC", "DRIVER", "SALESMAN", "WAREHOUSE_STAFF", "CASHIER"],
     category: "finance",
     showInNavigation: false, // shown in finance quick-links; any employee can raise one, so allowedRoles is broad
+    // The cashier pays approved requests out but can't open Finance Overview,
+    // so it sits in their sidebar next to Petty Cash.
+    navRoles: ["CASHIER"],
   },
   {
     path: "/finance/accounting/day-end-closings",
@@ -685,7 +695,7 @@ export const ROUTE_CONFIG: RouteConfig[] = [
   {
     path: "/hr/leave",
     label: "Leave",
-    allowedRoles: ["CEO", "ADMIN", "HR", "OPERATOR", "MECHANIC", "ACCOUNTANT", "DRIVER", "SALESMAN", "WAREHOUSE_STAFF"],
+    allowedRoles: ["CEO", "ADMIN", "HR", "OPERATOR", "MECHANIC", "ACCOUNTANT", "DRIVER", "SALESMAN", "WAREHOUSE_STAFF", "CASHIER"],
     category: "people",
   },
   {
@@ -721,7 +731,7 @@ export const ROUTE_CONFIG: RouteConfig[] = [
   {
     path: "/hr/my-hr",
     label: "My HR Records",
-    allowedRoles: ["CEO", "ADMIN", "HR", "OPERATOR", "MECHANIC", "ACCOUNTANT", "DRIVER", "SALESMAN", "WAREHOUSE_STAFF"],
+    allowedRoles: ["CEO", "ADMIN", "HR", "OPERATOR", "MECHANIC", "ACCOUNTANT", "DRIVER", "SALESMAN", "WAREHOUSE_STAFF", "CASHIER"],
     category: "people",
   },
   {
@@ -1309,8 +1319,11 @@ export function getNavigationMenuByRole(
   userEmail?: string | null,
   respectRoleSwitch: boolean = false,
 ): RouteConfig[] {
+  const navRole = role ? normalizeRole(String(role)) : null;
   return getMenuByRole(role, isAdmin, t, userEmail, respectRoleSwitch).filter(
-    (route) => route.showInNavigation !== false && !!route.category,
+    (route) =>
+      !!route.category &&
+      (route.showInNavigation !== false || (!!navRole && !!route.navRoles?.includes(navRole))),
   );
 }
 

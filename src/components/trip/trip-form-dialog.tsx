@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { PlaceAutocomplete } from "@/components/ui/place-autocomplete";
 import { ClientTrackingLink } from "@/components/trip/client-tracking-link";
 import { TruckShowroomDialog } from "@/components/fleet/truck-showroom-dialog";
-import { Loader2, Plus, Route as RouteIcon, Save, Sparkles, X } from "lucide-react";
+import { useBusyAssignments } from "@/components/trip/use-busy-assignments";
+import { AlertTriangle, Info, Loader2, Plus, Route as RouteIcon, Save, Sparkles, X } from "lucide-react";
 import dynamic from "next/dynamic";
 
 interface DispatchSuggestion {
@@ -243,6 +244,47 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
 
   const patch = (p: Partial<TripFormState>) => setForm((prev) => ({ ...prev, ...p }));
 
+  // ── Double-booking check ──────────────────────────────────────────────
+  // A driver or vehicle picked twice on this trip is an error. One that is on
+  // the road with another trip needs a second click ("Save anyway"), since the
+  // operator may be planning its next trip. One booked on a trip that hasn't
+  // started is shown as a note only.
+  const busy = useBusyAssignments(open, trip?.id);
+  const [confirmClash, setConfirmClash] = useState(false);
+  const clashes = useMemo(() => {
+    const out: { level: "error" | "warn" | "note"; text: string }[] = [];
+    if (["delivered", "completed", "cancelled"].includes(String(form.status).toLowerCase())) return out;
+    const plate = (id: string) => vehicles.find((v) => v.id === id)?.plate_number ?? "This vehicle";
+    const person = (id: string) => drivers.find((d) => (d.id ?? d.uid) === id)?.name ?? "This driver";
+    const slots = [
+      { driverId: form.driverId, truckId: form.truckId, trailerId: form.trailerId },
+      ...extraAssignments,
+    ];
+    const seen = new Set<string>();
+    for (const slot of slots) {
+      const picks: [string, "driver" | "vehicle"][] = [
+        [slot.driverId, "driver"], [slot.truckId, "vehicle"], [slot.trailerId, "vehicle"],
+      ];
+      for (const [id, kind] of picks) {
+        if (!id) continue;
+        const name = kind === "driver" ? person(id) : plate(id);
+        if (seen.has(id)) { out.push({ level: "error", text: `${name} is picked twice on this trip.` }); continue; }
+        seen.add(id);
+        const info = (kind === "driver" ? busy.drivers : busy.vehicles).get(id);
+        if (!info) continue;
+        const where = `${info.tripNumber}${info.route ? ` (${info.route})` : ""}`;
+        out.push(info.onRoad
+          ? { level: "warn", text: `${name} is on the road with ${where}.` }
+          : { level: "note", text: `${name} is already booked for ${where}, which hasn't started yet.` });
+      }
+    }
+    return out;
+  }, [form.status, form.driverId, form.truckId, form.trailerId, extraAssignments, busy, vehicles, drivers]);
+  const hasDuplicate = clashes.some((c) => c.level === "error");
+  const hasOnRoad = clashes.some((c) => c.level === "warn");
+  // Any change to who/what is assigned asks again.
+  useEffect(() => { setConfirmClash(false); }, [form.driverId, form.truckId, form.trailerId, extraAssignments]);
+
   const addExtraAssignment = () => setExtraAssignments((prev) => [...prev, emptyAssignment()]);
   const patchExtraAssignment = (index: number, p: Partial<ExtraAssignment>) =>
     setExtraAssignments((prev) => prev.map((a, i) => (i === index ? { ...a, ...p } : a)));
@@ -261,6 +303,15 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
     e.preventDefault();
     if (!form.origin.trim() || !form.destination.trim()) {
       toast({ title: "Missing fields", description: "Origin and destination are required.", variant: "destructive" });
+      return;
+    }
+    if (hasDuplicate) {
+      toast({ title: "Picked twice", description: "The same driver or vehicle is on this trip more than once.", variant: "destructive" });
+      return;
+    }
+    if (hasOnRoad && !confirmClash) {
+      setConfirmClash(true);
+      toast({ title: "Already on the road", description: "Check the warning above Save. If this trip is for after that one, press Save anyway." });
       return;
     }
     setSaving(true);
@@ -702,11 +753,28 @@ export function TripFormDialog({ open, onOpenChange, trip, onSaved, shipmentId, 
           </div>
         </div>
 
+        {clashes.length > 0 && (
+          <div role="status" className="shrink-0 border-t border-border px-4 sm:px-6 py-2.5 space-y-1 bg-card">
+            {clashes.map((c, i) => (
+              <p
+                key={i}
+                className={
+                  "flex items-start gap-2 text-xs " +
+                  (c.level === "error" ? "text-destructive font-semibold" : c.level === "warn" ? "text-[hsl(var(--warning))] font-semibold" : "text-muted-foreground")
+                }
+              >
+                {c.level === "note" ? <Info className="w-3.5 h-3.5 mt-px shrink-0" /> : <AlertTriangle className="w-3.5 h-3.5 mt-px shrink-0" />}
+                {c.text}
+              </p>
+            ))}
+          </div>
+        )}
+
         <div className="flex justify-end gap-2 p-4 sm:p-6 pt-3 border-t border-border shrink-0 bg-card">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button type="submit" disabled={saving} className="bg-primary hover:bg-primary/90 text-primary-foreground gap-2">
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            {isEdit ? "Save trip" : "Create trip"}
+            {confirmClash && hasOnRoad ? "Save anyway" : isEdit ? "Save trip" : "Create trip"}
           </Button>
         </div>
         </form>
