@@ -16,6 +16,7 @@ import { useState, useEffect, useRef } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { uploadToBucket, uploadDataUrl } from '@/lib/storage-upload';
 import { createNotification } from '@/services/notification-service';
+import { SignaturePad } from '@/components/signature-pad';
 
 export default function DeliveryProofPage() {
   const { user } = useSupabase();
@@ -36,8 +37,6 @@ export default function DeliveryProofPage() {
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
   const [signing, setSigning] = useState(false);
-  const signCanvasRef = useRef<HTMLCanvasElement>(null);
-  const signDrawing = useRef(false);
 
   // Load driver's assigned vehicle and insurance documents
   useEffect(() => {
@@ -189,38 +188,9 @@ export default function DeliveryProofPage() {
   };
 
   const clearSignature = () => {
-    const canvas = signCanvasRef.current;
-    if (canvas) {
-      const ctx = canvas.getContext('2d');
-      if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
-    }
     setSignatureDataUrl(null);
   };
 
-  const saveSignature = () => {
-    const canvas = signCanvasRef.current;
-    if (!canvas) return;
-    setSignatureDataUrl(canvas.toDataURL('image/png'));
-    setSigning(false);
-  };
-
-  const drawSign = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
-    const canvas = signCanvasRef.current;
-    if (!canvas || !signDrawing.current) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const rect = canvas.getBoundingClientRect();
-    const point = 'touches' in e
-      ? { x: e.touches[0].clientX - rect.left, y: e.touches[0].clientY - rect.top }
-      : { x: e.clientX - rect.left, y: e.clientY - rect.top };
-    ctx.lineWidth = 2;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#111';
-    ctx.lineTo(point.x, point.y);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(point.x, point.y);
-  };
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -432,32 +402,14 @@ export default function DeliveryProofPage() {
                     <PenLine className="size-4" /> Customer signature
                   </Label>
                   {signatureDataUrl && !signing ? (
-                    <div className="border rounded-lg p-2">
+                    <div className="border rounded-lg p-2 bg-white">
                       <img src={signatureDataUrl} alt="Signature" className="h-24 w-full object-contain" />
-                      <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={startSign}>
+                      <Button type="button" variant="ghost" size="sm" className="mt-2 text-slate-700 hover:text-slate-900" onClick={startSign}>
                         Redraw
                       </Button>
                     </div>
                   ) : (
-                    <div className="space-y-2">
-                      <canvas
-                        ref={signCanvasRef}
-                        width={400}
-                        height={120}
-                        className="w-full border rounded-lg bg-white touch-none"
-                        onMouseDown={() => { signDrawing.current = true; const c = signCanvasRef.current; const ctx = c?.getContext('2d'); if (ctx) { ctx.beginPath(); } }}
-                        onMouseUp={() => { signDrawing.current = false; }}
-                        onMouseLeave={() => { signDrawing.current = false; }}
-                        onMouseMove={drawSign}
-                        onTouchStart={() => { signDrawing.current = true; }}
-                        onTouchEnd={() => { signDrawing.current = false; }}
-                        onTouchMove={drawSign}
-                      />
-                      <div className="flex gap-2">
-                        <Button type="button" variant="outline" size="sm" onClick={clearSignature}>Clear</Button>
-                        <Button type="button" size="sm" onClick={saveSignature}>Save signature</Button>
-                      </div>
-                    </div>
+                    <SignaturePad onSave={(url) => { setSignatureDataUrl(url); setSigning(false); }} />
                   )}
                 </div>
 
