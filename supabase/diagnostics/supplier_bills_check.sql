@@ -1,10 +1,12 @@
--- Read-only check after running migration 156. Changes nothing.
+-- Read-only check. Changes nothing. Works before or after migrations 155/156
+-- (columns those add are read through to_jsonb, so a missing one is just empty).
 -- Paste into the Supabase SQL Editor and run each query.
 
 -- 1. Supplier bills whose cost is not in the books yet.
 --    Fix each one from Finance → Vendor Bills → "Record in books".
-SELECT i.invoice_number, COALESCE(NULLIF(i.vendor, ''), i.customer_name) AS supplier,
-       i.currency, COALESCE(i.total_amount, i.amount) AS total, COALESCE(i.paid_amount, 0) AS paid,
+SELECT i.invoice_number, COALESCE(NULLIF(to_jsonb(i)->>'vendor', ''), i.customer_name) AS supplier,
+       i.currency, COALESCE((to_jsonb(i)->>'total_amount')::numeric, (to_jsonb(i)->>'amount')::numeric) AS total,
+       COALESCE((to_jsonb(i)->>'paid_amount')::numeric, 0) AS paid,
        i.status, i.created_at::date AS created
   FROM invoices i
  WHERE i.type = 'payable'
@@ -18,7 +20,7 @@ SELECT i.invoice_number, COALESCE(NULLIF(i.vendor, ''), i.customer_name) AS supp
 -- 2. Supplier bills that an old database trigger (migrations 050–103) may
 --    have posted as a customer sale (Accounts Receivable / Revenue).
 --    Any rows here need a reversing journal from an accountant.
-SELECT i.invoice_number, COALESCE(NULLIF(i.vendor, ''), i.customer_name) AS supplier, j.entry_number,
+SELECT i.invoice_number, COALESCE(NULLIF(to_jsonb(i)->>'vendor', ''), i.customer_name) AS supplier, j.entry_number,
        l.account_code, a.name AS account, l.debit_amount, l.credit_amount
   FROM invoices i
   JOIN journal_entries j ON j.reference_id = i.id
