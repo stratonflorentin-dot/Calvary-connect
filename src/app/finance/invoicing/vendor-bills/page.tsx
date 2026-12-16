@@ -40,6 +40,9 @@ import {
 import { cn } from "@/lib/utils";
 
 const CURRENCIES = ["TZS", "USD", "EUR", "KES"];
+// Accounts a supplier bill's cost can go to.
+const COST_CATEGORIES = ["COST_OF_SALES", "OPERATING_EXPENSES", "OTHER_EXPENSES", "ASSETS"];
+type CostAccount = { code: string; name: string; category: string; currency: string | null };
 const fmt = (v: number, cur = "TZS") => formatCurrency(v, cur);
 
 const STATUS_BADGES: Record<string, string> = {
@@ -77,6 +80,13 @@ export default function VendorBillsPage() {
   const [payBankAccountId, setPayBankAccountId] = useState("");
   const [bankAccounts, setBankAccounts] = useState<any[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [costAccounts, setCostAccounts] = useState<CostAccount[]>([]);
+  // Bills whose cost is in the books (migration 156). null = that migration
+  // isn't run yet, so the page can't tell and works the old way.
+  const [inBooks, setInBooks] = useState<Set<string> | null>(null);
+  const [payExpenseCode, setPayExpenseCode] = useState("");
+  const [booking, setBooking] = useState<any | null>(null);
+  const [bookCode, setBookCode] = useState("");
 
   const [form, setForm] = useState({
     vendor: "",
@@ -86,18 +96,33 @@ export default function VendorBillsPage() {
     due_date: "",
     description: "",
     category: "",
+    expense_account_code: "",
   });
 
   const loadBills = async () => {
     setLoading(true);
     try {
-      const [{ data, error }, { data: accounts }] = await Promise.all([
+      const [{ data, error }, { data: accounts }, { data: coa }] = await Promise.all([
         supabase.from("invoices").select("*").eq("type", "payable").order("due_date", { ascending: true }),
         supabase.from("bank_accounts").select("id, account_name, account_number, currency").eq("is_active", true),
+        supabase.from("accounts").select("code, name, category, currency").in("category", COST_CATEGORIES).eq("is_postable", true).order("code"),
       ]);
       if (error) throw error;
       setBills(data ?? []);
       setBankAccounts(accounts ?? []);
+      setCostAccounts((coa ?? []) as CostAccount[]);
+      const ids = (data ?? []).map((b: any) => b.id);
+      if (ids.length === 0) {
+        setInBooks(new Set());
+      } else {
+        const { data: booked, error: bookedErr } = await supabase.rpc("supplier_bills_in_books", { p_bill_ids: ids });
+        if (bookedErr) {
+          if (!isMissingFunction(bookedErr)) console.error("[bills] in-books check", bookedErr);
+          setInBooks(null);
+        } else {
+          setInBooks(new Set(((booked ?? []) as any[]).map((r) => (typeof r === "string" ? r : r.supplier_bills_in_books ?? r.reference_id))));
+        }
+      }
       if (accounts && accounts.length > 0) {
         setPayBankAccountId((prev) => prev || accounts[0].id);
       }
@@ -193,11 +218,45 @@ export default function VendorBillsPage() {
       toast({ title: "Missing fields", description: "Vendor, amount and due date are required.", variant: "destructive" });
       return;
     }
+    const amount = parseFloat(form.amount) || 0;
+    if (amount <= 0) {
+      toast({ title: "Enter an amount above 0", variant: "destructive" });
+      return;
+    }
+    if (inBooks !== null && !form.expense_account_code) {
+      toast({ title: "Choose the expense account", description: "The bill's cost goes into the books under this account.", variant: "destructive" });
+      return;
+    }
     setSubmitting(true);
     try {
-      const amount = parseFloat(form.amount) || 0;
-      const billNum = form.invoice_number || `BILL-${Date.now().toString().slice(-8)}`;
+      // One step (migration 156): save the bill and record its cost
+      // (Dr expense / Cr Accounts Payable) together.
+      const { data: created, error: rpcError } = await supabase.rpc("create_supplier_bill", {
+        p_vendor: form.vendor,
+        p_amount: amount,
+        p_currency: form.currency,
+        p_due_date: form.due_date,
+        p_expense_account_code: form.expense_account_code || null,
+        p_bill_number: form.invoice_number || null,
+        p_description: form.description || null,
+        p_category: form.category || null,
+        p_issue_date: new Date().toISOString().split("T")[0],
+        p_source_expense_id: null,
+      });
+      if (!rpcError) {
+        const bill = created as any;
+        if (bill?.id) {
+          await AuditTrailService.logCreate("finance", "invoice", bill.id, bill, user?.id, `Bill ${bill.invoice_number} from ${form.vendor}`);
+        }
+        await loadBills();
+        setCreating(false);
+        setForm({ vendor: "", invoice_number: "", amount: "", currency: "TZS", due_date: "", description: "", category: "", expense_account_code: "" });
+        toast({ variant: "success", title: "Bill saved and recorded in the books", description: `${bill?.invoice_number ?? ""} for ${fmt(amount, form.currency)}` });
+        return;
+      }
+      if (!isMissingFunction(rpcError)) throw rpcError;
 
+      const billNum = form.invoice_number || `BILL-${Date.now().toString().slice(-8)}`;
       const { data, error } = await supabase.from("invoices").insert({
         customer_name: form.vendor,
         vendor: form.vendor,
@@ -221,7 +280,7 @@ export default function VendorBillsPage() {
 
       await loadBills();
       setCreating(false);
-      setForm({ vendor: "", invoice_number: "", amount: "", currency: "TZS", due_date: "", description: "", category: "" });
+      setForm({ vendor: "", invoice_number: "", amount: "", currency: "TZS", due_date: "", description: "", category: "", expense_account_code: "" });
       toast({ variant: "success", title: "Bill saved", description: `${billNum} for ${fmt(amount, form.currency)}` });
     } catch (err: any) {
       toast({ title: "Failed", description: err?.message, variant: "destructive" });
@@ -236,8 +295,8 @@ export default function VendorBillsPage() {
   // falls back to the older steps, which now refuse to post without an
   // Accounts Payable account and no longer overwrite the bill's own journal
   // entry link.
-  const payBill = async (bill: any, amount: number, method: string, key: string) => {
-    const { error: rpcError } = await supabase.rpc("record_bill_payment", {
+  const payBill = async (bill: any, amount: number, method: string, key: string, expenseCode?: string) => {
+    const args: Record<string, unknown> = {
       p_bill_id: bill.id,
       p_bank_account_id: payBankAccountId,
       p_amount: amount,
@@ -245,7 +304,11 @@ export default function VendorBillsPage() {
       p_payment_date: new Date().toISOString().slice(0, 10),
       p_reference: bill.invoice_number ?? null,
       p_idempotency_key: key,
-    });
+    };
+    // Migration 156's version also records a bill that isn't in the books
+    // yet, under this expense account, before paying it.
+    if (inBooks !== null) args.p_expense_account_code = expenseCode || null;
+    const { error: rpcError } = await supabase.rpc("record_bill_payment", args);
     if (!rpcError) return;
     if (!isMissingFunction(rpcError)) throw rpcError;
 
@@ -298,12 +361,17 @@ export default function VendorBillsPage() {
       toast({ title: "Select a bank account", variant: "destructive" });
       return;
     }
+    const needsBooking = inBooks !== null && !inBooks.has(paying.id);
+    if (needsBooking && !payExpenseCode) {
+      toast({ title: "Choose the expense account", description: "This bill isn't in the books yet; it is recorded under this account before it is paid.", variant: "destructive" });
+      return;
+    }
     const total = Number(paying.total_amount ?? paying.amount ?? 0);
     const newPaid = Number(paying.paid_amount ?? 0) + amt;
     const newStatus = newPaid >= total - 0.01 ? "paid" : "partial";
 
     try {
-      await payBill(paying, amt, payMethod, (payKeyRef.current ??= crypto.randomUUID()));
+      await payBill(paying, amt, payMethod, (payKeyRef.current ??= crypto.randomUUID()), needsBooking ? payExpenseCode : undefined);
       payKeyRef.current = null;
     } catch (err: any) {
       toast({ title: "Payment failed", description: err?.message ?? String(err), variant: "destructive" });
@@ -327,7 +395,57 @@ export default function VendorBillsPage() {
     });
     setPaying(null);
     setPayAmount("");
+    setPayExpenseCode("");
     loadBills();
+  };
+
+  // Records an older bill's cost in the books (Dr expense / Cr Accounts Payable).
+  const recordInBooks = async () => {
+    if (!booking || !bookCode) {
+      toast({ title: "Choose the expense account", variant: "destructive" });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const { error } = await supabase.rpc("post_supplier_bill", { p_bill_id: booking.id, p_expense_account_code: bookCode });
+      if (error) throw error;
+      await AuditTrailService.log({
+        user_id: user?.id,
+        module: "finance",
+        action: "update",
+        entity_type: "invoice",
+        entity_id: booking.id,
+        new_value: { expense_account_code: bookCode, recorded_in_books: true },
+        description: `Bill ${booking.invoice_number} recorded in the books under ${bookCode}`,
+      });
+      toast({ variant: "success", title: "Recorded in the books", description: `${booking.invoice_number} under account ${bookCode}` });
+      setBooking(null);
+      setBookCode("");
+      loadBills();
+    } catch (err: any) {
+      toast({ title: "Couldn't record the bill", description: err?.message ?? String(err), variant: "destructive" });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const accountsFor = (currency: string | null | undefined) => {
+    const cur = normalizeCurrency(currency);
+    return costAccounts.filter((a) => normalizeCurrency(a.currency) === cur);
+  };
+
+  const AccountSelect = ({ value, onChange, currency }: { value: string; onChange: (v: string) => void; currency: string | null | undefined }) => {
+    const options = accountsFor(currency);
+    return (
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger><SelectValue placeholder={options.length ? "Choose account" : `No ${normalizeCurrency(currency)} expense accounts`} /></SelectTrigger>
+        <SelectContent>
+          {options.map((a) => (
+            <SelectItem key={a.code} value={a.code}>{a.code} · {a.name}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
   };
 
   const runPayBatch = async () => {
@@ -340,10 +458,16 @@ export default function VendorBillsPage() {
     const method = payMethod || "bank_transfer";
     let paidCount = 0;
     let skippedCount = 0;
+    let unbookedCount = 0;
     for (const bill of filtered.filter((b) => selectedIds.has(b.id))) {
       const total = Number(bill.total_amount ?? bill.amount ?? 0);
       const balance = total - Number(bill.paid_amount ?? 0);
       if (balance <= 0) continue;
+      // A bill not in the books needs its expense account chosen first.
+      if (inBooks !== null && !inBooks.has(bill.id)) {
+        unbookedCount += 1;
+        continue;
+      }
       try {
         await payBill(bill, balance, method, crypto.randomUUID());
       } catch (err) {
@@ -367,7 +491,7 @@ export default function VendorBillsPage() {
     toast({
       variant: paidCount > 0 ? "success" : "default",
       title: "Pay run complete",
-      description: `${paidCount} bill(s) settled.${skippedCount ? ` ${skippedCount} skipped — check console for errors.` : ""}`,
+      description: `${paidCount} bill(s) settled.${skippedCount ? ` ${skippedCount} skipped — check console for errors.` : ""}${unbookedCount ? ` ${unbookedCount} not in the books yet — use "Record in books" first.` : ""}`,
     });
     setSelectedIds(new Set());
     loadBills();
@@ -495,7 +619,7 @@ export default function VendorBillsPage() {
                 <th className="px-4 py-3 text-right">Paid</th>
                 <th className="px-4 py-3 text-right">Balance</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3 w-24"></th>
+                <th className="px-4 py-3 w-40"></th>
               </tr>
             </thead>
             <tbody>
@@ -542,11 +666,27 @@ export default function VendorBillsPage() {
                     <td className="px-4 py-3 text-right text-success text-xs font-semibold">{paid > 0 ? fmt(paid, bill.currency) : "—"}</td>
                     <td className="px-4 py-3 text-right font-black text-foreground">{fmt(balance, bill.currency)}</td>
                     <td className="px-4 py-3">
-                      <Badge className={cn("text-[10px] uppercase font-black tracking-wider border", STATUS_BADGES[badgeStatus] ?? STATUS_BADGES.pending)}>
-                        {badgeStatus}
-                      </Badge>
+                      <div className="flex flex-col items-start gap-1">
+                        <Badge className={cn("text-[10px] uppercase font-black tracking-wider border", STATUS_BADGES[badgeStatus] ?? STATUS_BADGES.pending)}>
+                          {badgeStatus}
+                        </Badge>
+                        {inBooks !== null && !inBooks.has(bill.id) && bill.status !== "cancelled" && (
+                          <span className="text-[10px] font-bold text-destructive whitespace-nowrap">Not in books</span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                      {inBooks !== null && !inBooks.has(bill.id) && bill.status !== "cancelled" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 text-xs whitespace-nowrap"
+                          onClick={() => { setBooking(bill); setBookCode(bill.expense_account_code ?? ""); }}
+                        >
+                          Record in books
+                        </Button>
+                      )}
                       {bill.status !== "paid" && bill.status !== "cancelled" && (
                         <Button
                           size="sm"
@@ -556,6 +696,7 @@ export default function VendorBillsPage() {
                           <CircleDollarSign className="w-3.5 h-3.5" /> Pay
                         </Button>
                       )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -592,7 +733,7 @@ export default function VendorBillsPage() {
                 </div>
                 <div className="space-y-1">
                   <Label className="text-xs">Currency</Label>
-                  <Select value={form.currency} onValueChange={(v) => setForm({ ...form, currency: v })}>
+                  <Select value={form.currency} onValueChange={(v) => setForm({ ...form, currency: v, expense_account_code: "" })}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{CURRENCIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
                   </Select>
@@ -608,6 +749,13 @@ export default function VendorBillsPage() {
                   <Input value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} placeholder="Fuel, parts, rent…" />
                 </div>
               </div>
+              {inBooks !== null && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Expense account *</Label>
+                  <AccountSelect value={form.expense_account_code} onChange={(v) => setForm({ ...form, expense_account_code: v })} currency={form.currency} />
+                  <p className="text-[10px] text-muted-foreground">The bill is recorded in the books under this account (and Accounts Payable) as soon as it's saved.</p>
+                </div>
+              )}
               <div className="space-y-1">
                 <Label className="text-xs">Description</Label>
                 <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} placeholder="Reference number, PO, notes…" />
@@ -632,7 +780,7 @@ export default function VendorBillsPage() {
                 <h3 className="text-base font-black text-foreground">Pay Vendor</h3>
                 <p className="text-xs text-muted-foreground font-mono">{paying.invoice_number}</p>
               </div>
-              <Button variant="ghost" size="icon" onClick={() => setPaying(null)}><X className="w-4 h-4" /></Button>
+              <Button variant="ghost" size="icon" onClick={() => { setPaying(null); setPayExpenseCode(""); }}><X className="w-4 h-4" /></Button>
             </div>
             <div className="p-5 space-y-3">
               <div className="rounded-xl bg-muted/30 border border-border p-3 text-xs space-y-1">
@@ -641,6 +789,13 @@ export default function VendorBillsPage() {
                 <div className="flex justify-between"><span className="text-muted-foreground">Paid so far</span><span className="text-foreground">{fmt(Number(paying.paid_amount ?? 0), paying.currency)}</span></div>
                 <div className="flex justify-between font-black text-foreground pt-1 border-t border-border"><span>Outstanding</span><span>{fmt(Number(paying.total_amount ?? paying.amount ?? 0) - Number(paying.paid_amount ?? 0), paying.currency)}</span></div>
               </div>
+              {inBooks !== null && !inBooks.has(paying.id) && (
+                <div className="space-y-1">
+                  <Label className="text-xs">Expense account *</Label>
+                  <AccountSelect value={payExpenseCode} onChange={setPayExpenseCode} currency={paying.currency} />
+                  <p className="text-[10px] text-muted-foreground">This bill isn't in the books yet. It's recorded under this account first, then paid.</p>
+                </div>
+              )}
               <div className="space-y-1">
                 <Label className="text-xs">Amount to pay</Label>
                 <Input type="number" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} />
@@ -670,9 +825,39 @@ export default function VendorBillsPage() {
               </div>
             </div>
             <div className="flex justify-end gap-2 px-5 py-4 border-t border-border bg-muted/20">
-              <Button variant="outline" onClick={() => setPaying(null)}>Cancel</Button>
+              <Button variant="outline" onClick={() => { setPaying(null); setPayExpenseCode(""); }}>Cancel</Button>
               <Button onClick={recordPayment} className="bg-success hover:bg-success/90 text-success-foreground gap-2">
                 <CheckCircle2 className="w-4 h-4" /> Record Payment
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Record an older bill in the books */}
+      {booking && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-border">
+              <div>
+                <h3 className="text-base font-black text-foreground">Record in books</h3>
+                <p className="text-xs text-muted-foreground font-mono">{booking.invoice_number} · {booking.customer_name ?? booking.vendor}</p>
+              </div>
+              <Button variant="ghost" size="icon" onClick={() => setBooking(null)}><X className="w-4 h-4" /></Button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-muted-foreground">
+                Records {fmt(Number(booking.total_amount ?? booking.amount ?? 0), booking.currency)} as a cost under the account below and as owed to the supplier (Accounts Payable). Payments already made on this bill then clear that amount.
+              </p>
+              <div className="space-y-1">
+                <Label className="text-xs">Expense account *</Label>
+                <AccountSelect value={bookCode} onChange={setBookCode} currency={booking.currency} />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-4 border-t border-border bg-muted/20">
+              <Button variant="outline" onClick={() => setBooking(null)} disabled={submitting}>Cancel</Button>
+              <Button onClick={recordInBooks} disabled={submitting || !bookCode} className="gap-2">
+                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />} Record
               </Button>
             </div>
           </div>

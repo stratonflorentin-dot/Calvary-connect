@@ -1,184 +1,153 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+// Balance Sheet from the general ledger.
+//
+// The old page added up bank_accounts.balance, invoices of type "AR"/"AP"
+// (the real types are receivable/payable, so both were always 0), unpaid
+// expenses as "accrued expenses", and income minus unpaid expenses as
+// "retained earnings". None of it came from the books, so it never balanced
+// and never matched the Trial Balance.
+//
+// Now every figure is the balance of a Chart of Accounts account from posted
+// journal lines up to the "as of" date, per currency (accounts are
+// per-currency, so currencies are never added together):
+//   Assets = Liabilities + Equity + profit not yet closed to equity
+// (profit = revenue - costs over all posted entries up to the date).
+
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/hooks/use-toast";
-import { Calendar, Download, FileText, RefreshCw, Scale, Wallet, Building2, TrendingUp } from "lucide-react";
-import { formatDate, formatAmount } from "@/lib/utils";
-import { CurrencyBadge, formatCurrency, AVAILABLE_CURRENCIES } from "@/components/ui/currency-badge";
-import * as ExcelJS from 'exceljs';
+import { Building2, Calendar, CheckCircle2, Download, FileText, Loader2, RefreshCw, Scale, TrendingUp, Wallet, AlertTriangle } from "lucide-react";
+import { CurrencyBadge, formatCurrency } from "@/components/ui/currency-badge";
+import { sortCurrencyKeys } from "@/lib/finance/multi-currency";
+import { fetchAllLedgerLines, inRange, sectionOf, type LedgerLine } from "@/lib/finance/ledger";
+import * as ExcelJS from "exceljs";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+
+interface Account { code: string; name: string; category: string | null; currency: string | null }
+interface Row { code: string; name: string; amount: number }
+interface Sheet {
+  assets: Row[];
+  liabilities: Row[];
+  equity: Row[];
+  profit: number;
+  totalAssets: number;
+  totalLiabilities: number;
+  totalEquity: number; // equity accounts + profit not yet closed
+  difference: number; // assets - (liabilities + equity); 0 when the books balance
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+function buildSheets(accounts: Account[], lines: LedgerLine[], asOf: string): Record<string, Sheet> {
+  const byCode = new Map(accounts.map((a) => [a.code, a]));
+  // currency -> code -> {debit, credit}
+  const sums: Record<string, Map<string, { debit: number; credit: number }>> = {};
+  for (const l of lines) {
+    if (!l.posted || !inRange(l.entry_date, null, asOf)) continue;
+    const m = (sums[l.currency] ??= new Map());
+    const s = m.get(l.account_code) ?? { debit: 0, credit: 0 };
+    s.debit += l.debit;
+    s.credit += l.credit;
+    m.set(l.account_code, s);
+  }
+
+  const out: Record<string, Sheet> = {};
+  for (const [cur, m] of Object.entries(sums)) {
+    const sheet: Sheet = { assets: [], liabilities: [], equity: [], profit: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0, difference: 0 };
+    for (const [code, s] of m) {
+      const acc = byCode.get(code);
+      const section = sectionOf(acc?.category);
+      const name = acc?.name ?? `${code} (not in Chart of Accounts)`;
+      const debitBal = s.debit - s.credit;
+      if (section === "asset") sheet.assets.push({ code, name, amount: debitBal });
+      else if (section === "liability") sheet.liabilities.push({ code, name, amount: -debitBal });
+      else if (section === "equity") sheet.equity.push({ code, name, amount: -debitBal });
+      else if (section === "revenue") sheet.profit += -debitBal;
+      else if (section === "expense") sheet.profit -= debitBal;
+      // Unknown category: shown with assets so nothing silently disappears.
+      else sheet.assets.push({ code, name: `${name} (no category)`, amount: debitBal });
+    }
+    const keep = (rows: Row[]) => rows.filter((r) => Math.abs(r.amount) >= 0.005).sort((a, b) => a.code.localeCompare(b.code));
+    sheet.assets = keep(sheet.assets);
+    sheet.liabilities = keep(sheet.liabilities);
+    sheet.equity = keep(sheet.equity);
+    sheet.totalAssets = sheet.assets.reduce((t, r) => t + r.amount, 0);
+    sheet.totalLiabilities = sheet.liabilities.reduce((t, r) => t + r.amount, 0);
+    sheet.totalEquity = sheet.equity.reduce((t, r) => t + r.amount, 0) + sheet.profit;
+    sheet.difference = sheet.totalAssets - (sheet.totalLiabilities + sheet.totalEquity);
+    if (sheet.assets.length || sheet.liabilities.length || sheet.equity.length || Math.abs(sheet.profit) >= 0.005) out[cur] = sheet;
+  }
+  return out;
+}
 
 export default function BalanceSheetPage() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
-  const [bankAccounts, setBankAccounts] = useState<any[]>([]);
-  const [invoices, setInvoices] = useState<any[]>([]);
-  const [expenses, setExpenses] = useState<any[]>([]);
-  const [income, setIncome] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [lines, setLines] = useState<LedgerLine[]>([]);
+  const [asOf, setAsOf] = useState(today);
 
-  const loadBalanceSheetData = async () => {
+  const load = async () => {
     setLoading(true);
     try {
-      const [bankData, invoicesData, expensesData, incomeData] = await Promise.all([
-        supabase.from("bank_accounts").select("*"),
-        supabase.from("invoices").select("*"),
-        supabase.from("expenses").select("*"),
-        supabase.from("income").select("*"),
+      const [coa, ledger] = await Promise.all([
+        supabase.from("accounts").select("code, name, category, currency"),
+        fetchAllLedgerLines(),
       ]);
-      if (bankData.error) throw bankData.error;
-      if (invoicesData.error) throw invoicesData.error;
-      if (expensesData.error) throw expensesData.error;
-      if (incomeData.error) throw incomeData.error;
-      setBankAccounts(bankData.data || []);
-      setInvoices(invoicesData.data || []);
-      setExpenses(expensesData.data || []);
-      setIncome(incomeData.data || []);
-    } catch (err) {
-      console.error("Error loading balance sheet data:", err);
-      toast({ title: "Error", description: "Failed to load balance sheet data", variant: "destructive" });
+      if (coa.error) throw coa.error;
+      setAccounts((coa.data ?? []) as Account[]);
+      setLines(ledger);
+    } catch (err: any) {
+      console.error("[balance-sheet]", err);
+      toast({ title: "Couldn't load the ledger", description: err?.message ?? String(err), variant: "destructive" });
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => {
-    loadBalanceSheetData();
-  }, []);
+  useEffect(() => { load(); }, []);
 
-  // Group balance sheet data by currency
-  const balanceSheetByCurrency = useMemo(() => {
-    const currencyMap = new Map<string, {
-      cashAndEquivalents: number;
-      accountsReceivable: number;
-      totalAssets: number;
-      accountsPayable: number;
-      accruedExpenses: number;
-      totalLiabilities: number;
-      retainedEarnings: number;
-      totalEquity: number;
-      totalLiabilitiesAndEquity: number;
-      bankAccounts: any[];
-      invoices: any[];
-      expenses: any[];
-      income: any[];
-    }>();
+  const sheets = useMemo(() => buildSheets(accounts, lines, asOf || today()), [accounts, lines, asOf]);
+  const currencies = sortCurrencyKeys(Object.keys(sheets));
 
-    AVAILABLE_CURRENCIES.forEach(curr => {
-      const currencyBankAccounts = bankAccounts.filter((b) => b.currency === curr.code);
-      const currencyInvoices = invoices.filter((i) => i.currency === curr.code && i.status !== "paid");
-      const currencyExpenses = expenses.filter((e) => e.currency === curr.code && e.status !== "paid");
-      const currencyIncome = income.filter((i) => i.currency === curr.code);
+  const sectionRows = (s: Sheet): [string, string, number][] => [
+    ...s.assets.map((r): [string, string, number] => ["Assets", `${r.code} ${r.name}`, r.amount]),
+    ["Assets", "Total assets", s.totalAssets],
+    ...s.liabilities.map((r): [string, string, number] => ["Liabilities", `${r.code} ${r.name}`, r.amount]),
+    ["Liabilities", "Total liabilities", s.totalLiabilities],
+    ...s.equity.map((r): [string, string, number] => ["Equity", `${r.code} ${r.name}`, r.amount]),
+    ["Equity", "Profit not yet closed to equity", s.profit],
+    ["Equity", "Total equity", s.totalEquity],
+    ["", "Total liabilities and equity", s.totalLiabilities + s.totalEquity],
+  ];
 
-      const cashAndEquivalents = currencyBankAccounts.reduce((sum, b) => sum + (b.balance || 0), 0);
-      const accountsReceivable = currencyInvoices
-        .filter((i) => i.type === "AR")
-        .reduce((sum, i) => sum + (i.amount || 0) - (i.paid_amount || 0), 0);
-      const totalAssets = cashAndEquivalents + accountsReceivable;
-
-      const accountsPayable = currencyInvoices
-        .filter((i) => i.type === "AP")
-        .reduce((sum, i) => sum + (i.amount || 0) - (i.paid_amount || 0), 0);
-      const accruedExpenses = currencyExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-      const totalLiabilities = accountsPayable + accruedExpenses;
-
-      const retainedEarnings = currencyIncome.reduce((sum, i) => sum + (i.amount || 0), 0) - 
-                              currencyExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-      const totalEquity = retainedEarnings;
-
-      const totalLiabilitiesAndEquity = totalLiabilities + totalEquity;
-
-      currencyMap.set(curr.code, {
-        cashAndEquivalents,
-        accountsReceivable,
-        totalAssets,
-        accountsPayable,
-        accruedExpenses,
-        totalLiabilities,
-        retainedEarnings,
-        totalEquity,
-        totalLiabilitiesAndEquity,
-        bankAccounts: currencyBankAccounts,
-        invoices: currencyInvoices,
-        expenses: currencyExpenses,
-        income: currencyIncome,
-      });
-    });
-
-    return currencyMap;
-  }, [bankAccounts, invoices, expenses, income]);
-
-  const exportReport = () => {
-    const reportData = {
-      reportType: "Balance Sheet",
-      asOfDate: new Date().toISOString(),
-      balanceSheetByCurrency: Object.fromEntries(balanceSheetByCurrency),
-    };
-
-    const blob = new Blob([JSON.stringify(reportData, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
+  const exportExcel = async () => {
+    const wb = new ExcelJS.Workbook();
+    for (const cur of currencies) {
+      const sheet = wb.addWorksheet(cur);
+      sheet.columns = [
+        { header: "Section", key: "section", width: 14 },
+        { header: "Line", key: "line", width: 44 },
+        { header: "Amount", key: "amount", width: 20 },
+      ];
+      sheet.addRows(sectionRows(sheets[cur]).map(([section, line, amount]) => ({ section, line, amount: Math.round(amount * 100) / 100 })));
+      sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+      sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0369A1" } };
+    }
+    const buffer = await wb.xlsx.writeBuffer();
+    const url = URL.createObjectURL(new Blob([buffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `balance-sheet-${new Date().toISOString().split("T")[0]}.json`;
-    document.body.appendChild(a);
+    a.download = `balance-sheet-${asOf}.xlsx`;
     a.click();
-    document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    toast({ variant: "success", title: "Success", description: "Balance sheet exported successfully" });
-  };
-
-  const activeCurrencies = () =>
-    Array.from(balanceSheetByCurrency.entries()).filter(([, v]) => v.totalAssets !== 0 || v.totalLiabilities !== 0 || v.totalEquity !== 0);
-
-  const exportExcel = () => {
-    const workbook = new ExcelJS.Workbook();
-    
-    for (const [currency, v] of activeCurrencies()) {
-      const sheet = workbook.addWorksheet(currency);
-      
-      sheet.columns = [
-        { header: 'Line', key: 'line', width: 35 },
-        { header: 'Amount', key: 'amount', width: 25 },
-      ];
-      
-      sheet.addRows([
-        { line: 'Cash & Equivalents', amount: v.cashAndEquivalents },
-        { line: 'Accounts Receivable', amount: v.accountsReceivable },
-        { line: 'Total Assets', amount: v.totalAssets },
-        { line: 'Accounts Payable', amount: v.accountsPayable },
-        { line: 'Accrued Expenses', amount: v.accruedExpenses },
-        { line: 'Total Liabilities', amount: v.totalLiabilities },
-        { line: 'Retained Earnings', amount: v.retainedEarnings },
-        { line: 'Total Equity', amount: v.totalEquity },
-        { line: 'Total Liabilities & Equity', amount: v.totalLiabilitiesAndEquity },
-      ]);
-      
-      // Style header row
-      sheet.getRow(1).font = { bold: true };
-      sheet.getRow(1).fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FF0369A1' },
-      };
-      sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    }
-    
-    workbook.xlsx.writeBuffer().then((buffer) => {
-      const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `balance-sheet-${new Date().toISOString().split("T")[0]}.xlsx`;
-      a.click();
-      URL.revokeObjectURL(url);
-    });
   };
 
   const exportPDF = () => {
@@ -186,268 +155,138 @@ export default function BalanceSheetPage() {
     doc.setFontSize(18);
     doc.text("Balance Sheet", 14, 22);
     doc.setFontSize(11);
-    doc.text(`As of: ${new Date().toLocaleDateString()}`, 14, 30);
-    let y = 40;
-    for (const [currency, v] of activeCurrencies()) {
+    doc.text(`As of ${asOf}`, 14, 30);
+    let y = 38;
+    for (const cur of currencies) {
       doc.setFontSize(13);
-      doc.text(currency, 14, y);
-      y += 6;
+      doc.text(cur, 14, y);
       autoTable(doc, {
-        startY: y,
-        head: [["Line", "Amount"]],
-        body: [
-          ["Cash & Equivalents", formatCurrency(v.cashAndEquivalents, currency)],
-          ["Accounts Receivable", formatCurrency(v.accountsReceivable, currency)],
-          ["Total Assets", formatCurrency(v.totalAssets, currency)],
-          ["Accounts Payable", formatCurrency(v.accountsPayable, currency)],
-          ["Accrued Expenses", formatCurrency(v.accruedExpenses, currency)],
-          ["Total Liabilities", formatCurrency(v.totalLiabilities, currency)],
-          ["Retained Earnings", formatCurrency(v.retainedEarnings, currency)],
-          ["Total Equity", formatCurrency(v.totalEquity, currency)],
-          ["Total Liabilities & Equity", formatCurrency(v.totalLiabilitiesAndEquity, currency)],
-        ],
+        startY: y + 4,
+        head: [["Section", "Line", "Amount"]],
+        body: sectionRows(sheets[cur]).map(([s, l, a]) => [s, l, formatCurrency(a, cur)]),
         theme: "grid",
         headStyles: { fillColor: [3, 105, 161] },
       });
       y = (doc as any).lastAutoTable.finalY + 12;
     }
-    doc.save(`balance-sheet-${new Date().toISOString().split("T")[0]}.pdf`);
+    doc.save(`balance-sheet-${asOf}.pdf`);
   };
+
+  const Section = ({ title, icon: Icon, rows, total, cur, extra }: { title: string; icon: any; rows: Row[]; total: number; cur: string; extra?: Row }) => (
+    <Card className="border border-border">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base flex items-center gap-2"><Icon className="size-4" />{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow><TableHead>Account</TableHead><TableHead className="text-right">Amount</TableHead></TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.length === 0 && !extra && (
+              <TableRow><TableCell colSpan={2} className="text-muted-foreground text-sm">Nothing posted</TableCell></TableRow>
+            )}
+            {rows.map((r) => (
+              <TableRow key={r.code}>
+                <TableCell><span className="font-mono text-xs text-muted-foreground mr-2">{r.code}</span>{r.name}</TableCell>
+                <TableCell className="text-right tabular-nums">{formatCurrency(r.amount, cur)}</TableCell>
+              </TableRow>
+            ))}
+            {extra && (
+              <TableRow>
+                <TableCell className="italic">{extra.name}</TableCell>
+                <TableCell className="text-right tabular-nums italic">{formatCurrency(extra.amount, cur)}</TableCell>
+              </TableRow>
+            )}
+            <TableRow className="bg-muted/40">
+              <TableCell className="font-semibold">Total {title.toLowerCase()}</TableCell>
+              <TableCell className="text-right font-bold tabular-nums">{formatCurrency(total, cur)}</TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground">Balance Sheet</h1>
-          <p className="text-muted-foreground">Financial position at a point in time</p>
+          <p className="text-muted-foreground">From the general ledger: posted journal entries up to the date below.</p>
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" className="gap-2" onClick={exportExcel}>
-            <Download className="size-4" />
-            Excel
-          </Button>
-          <Button variant="outline" className="gap-2" onClick={exportPDF}>
-            <FileText className="size-4" />
-            PDF
-          </Button>
-          <Button className="gap-2" onClick={exportReport}>
-            <Download className="size-4" />
-            JSON
-          </Button>
+          <Button variant="outline" className="gap-2" onClick={exportExcel} disabled={!currencies.length}><Download className="size-4" />Excel</Button>
+          <Button variant="outline" className="gap-2" onClick={exportPDF} disabled={!currencies.length}><FileText className="size-4" />PDF</Button>
         </div>
       </div>
 
       <Card className="border border-border">
-        <CardHeader>
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex gap-2 flex-wrap items-center">
-              <Calendar className="size-4 text-muted-foreground" />
-              <span className="text-sm text-muted-foreground">As of: {formatDate(new Date().toISOString())}</span>
-            </div>
-            <Button variant="outline" size="sm" onClick={loadBalanceSheetData}>
-              <RefreshCw className="size-4 mr-2" />
-              Refresh
-            </Button>
-          </div>
-        </CardHeader>
+        <CardContent className="py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <label className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Calendar className="size-4" />
+            As of
+            <Input type="date" value={asOf} max={today()} onChange={(e) => setAsOf(e.target.value)} className="h-8 w-44" />
+          </label>
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            {loading ? <Loader2 className="size-4 mr-2 animate-spin" /> : <RefreshCw className="size-4 mr-2" />}Refresh
+          </Button>
+        </CardContent>
       </Card>
 
-      {/* Balance Sheets by Currency */}
-      <div className="space-y-6">
-        {AVAILABLE_CURRENCIES.map((currency) => {
-          const data = balanceSheetByCurrency.get(currency.code);
-          if (!data || data.totalAssets === 0 && data.totalLiabilities === 0 && data.totalEquity === 0) return null;
-
+      {loading ? (
+        <div className="flex justify-center py-16"><Loader2 className="size-6 animate-spin text-muted-foreground" /></div>
+      ) : currencies.length === 0 ? (
+        <Card><CardContent className="py-12 text-center text-muted-foreground">No posted journal entries up to {asOf}.</CardContent></Card>
+      ) : (
+        currencies.map((cur) => {
+          const s = sheets[cur];
+          const balanced = Math.abs(s.difference) < 0.5;
           return (
-            <Card key={currency.code} className="border border-border">
+            <Card key={cur} className="border border-border">
               <CardHeader className="bg-muted/50">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-lg flex items-center gap-3">
-                    <Scale className="size-5" />
-                    <span className="text-2xl">{currency.flag}</span>
-                    <span>{currency.name}</span>
-                    <CurrencyBadge currency={currency.code} />
-                  </CardTitle>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="text-lg flex items-center gap-3"><Scale className="size-5" /><CurrencyBadge currency={cur} /></CardTitle>
+                  {balanced ? (
+                    <Badge variant="outline" className="gap-1 text-success border-success/40"><CheckCircle2 className="size-3.5" />Balances</Badge>
+                  ) : (
+                    <Badge variant="outline" className="gap-1 text-destructive border-destructive/40">
+                      <AlertTriangle className="size-3.5" />Out by {formatCurrency(s.difference, cur)}
+                    </Badge>
+                  )}
                 </div>
+                {!balanced && (
+                  <p className="text-xs text-muted-foreground mt-2">
+                    Assets don&apos;t equal liabilities plus equity in {cur}. Usually an entry posted with lines in two currencies, or a line on an account with no category. Check the Trial Balance for {cur}.
+                  </p>
+                )}
               </CardHeader>
-              <CardContent className="pt-6">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-                  <Card>
-                    <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-medium flex items-center gap-2">
-                        <Wallet className="size-4" />
-                        Total Assets
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-400">
-                        {formatCurrency(data.totalAssets, currency.code)}
-                      </p>
-                    </CardContent>
-                  </Card>
-                  <Card>
-                    <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-medium flex items-center gap-2">
-                        <Building2 className="size-4" />
-                        Total Liabilities
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <p className="text-2xl font-bold text-red-700 dark:text-red-400">
-                        {formatCurrency(data.totalLiabilities, currency.code)}
-                      </p>
-                    </CardContent>
-                  </Card>
-                  <Card>
-                    <CardHeader className="pb-3">
-                      <CardTitle className="text-sm font-medium flex items-center gap-2">
-                        <TrendingUp className="size-4" />
-                        Total Equity
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                      <p className="text-2xl font-bold text-blue-700 dark:text-blue-400">
-                        {formatCurrency(data.totalEquity, currency.code)}
-                      </p>
-                    </CardContent>
-                  </Card>
+              <CardContent className="pt-6 space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {[
+                    { label: "Total assets", value: s.totalAssets, icon: Wallet, tone: "text-emerald-700 dark:text-emerald-400" },
+                    { label: "Total liabilities", value: s.totalLiabilities, icon: Building2, tone: "text-red-700 dark:text-red-400" },
+                    { label: "Total equity", value: s.totalEquity, icon: TrendingUp, tone: "text-blue-700 dark:text-blue-400" },
+                  ].map((k) => (
+                    <Card key={k.label}>
+                      <CardHeader className="pb-2"><CardTitle className="text-sm font-medium flex items-center gap-2"><k.icon className="size-4" />{k.label}</CardTitle></CardHeader>
+                      <CardContent><p className={`text-2xl font-bold tabular-nums ${k.tone}`}>{formatCurrency(k.value, cur)}</p></CardContent>
+                    </Card>
+                  ))}
                 </div>
-
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <Card className="border border-border">
-                    <CardHeader>
-                      <CardTitle className="text-lg flex items-center gap-2">
-                        <Wallet className="size-5" />
-                        Assets
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Account</TableHead>
-                            <TableHead className="text-right">Amount</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          <TableRow>
-                            <TableCell className="font-medium">Cash & Equivalents</TableCell>
-                            <TableCell className="text-right font-semibold">
-                              {formatCurrency(data.cashAndEquivalents, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                          <TableRow>
-                            <TableCell className="font-medium">Accounts Receivable</TableCell>
-                            <TableCell className="text-right font-semibold">
-                              {formatCurrency(data.accountsReceivable, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                          <TableRow className="bg-muted/50 font-bold">
-                            <TableCell>Total Assets</TableCell>
-                            <TableCell className="text-right">
-                              {formatCurrency(data.totalAssets, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
-
-                  <Card className="border border-border">
-                    <CardHeader>
-                      <CardTitle className="text-lg flex items-center gap-2">
-                        <Building2 className="size-5" />
-                        Liabilities & Equity
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Account</TableHead>
-                            <TableHead className="text-right">Amount</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          <TableRow>
-                            <TableCell className="font-medium">Accounts Payable</TableCell>
-                            <TableCell className="text-right font-semibold">
-                              {formatCurrency(data.accountsPayable, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                          <TableRow>
-                            <TableCell className="font-medium">Accrued Expenses</TableCell>
-                            <TableCell className="text-right font-semibold">
-                              {formatCurrency(data.accruedExpenses, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                          <TableRow className="bg-muted/30">
-                            <TableCell className="font-bold">Total Liabilities</TableCell>
-                            <TableCell className="text-right font-bold">
-                              {formatCurrency(data.totalLiabilities, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                          <TableRow>
-                            <TableCell className="font-medium">Retained Earnings</TableCell>
-                            <TableCell className="text-right font-semibold">
-                              {formatCurrency(data.retainedEarnings, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                          <TableRow className="bg-muted/50 font-bold">
-                            <TableCell>Total Liabilities & Equity</TableCell>
-                            <TableCell className="text-right">
-                              {formatCurrency(data.totalLiabilitiesAndEquity, currency.code)}
-                            </TableCell>
-                          </TableRow>
-                        </TableBody>
-                      </Table>
-                    </CardContent>
-                  </Card>
+                  <Section title="Assets" icon={Wallet} rows={s.assets} total={s.totalAssets} cur={cur} />
+                  <div className="space-y-6">
+                    <Section title="Liabilities" icon={Building2} rows={s.liabilities} total={s.totalLiabilities} cur={cur} />
+                    <Section title="Equity" icon={TrendingUp} rows={s.equity} total={s.totalEquity} cur={cur}
+                      extra={{ code: "", name: "Profit not yet closed to equity", amount: s.profit }} />
+                  </div>
                 </div>
-
-                <Card className="border border-border mt-6">
-                  <CardHeader>
-                    <CardTitle className="text-lg flex items-center gap-2">
-                      <Scale className="size-5" />
-                      Balance Check
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="flex items-center justify-center gap-8">
-                      <div className="text-center">
-                        <p className="text-sm text-muted-foreground mb-1">Total Assets</p>
-                        <p className="text-2xl font-bold text-emerald-700 dark:text-emerald-400">
-                          {formatCurrency(data.totalAssets, currency.code)}
-                        </p>
-                      </div>
-                      <div className="text-4xl text-muted-foreground">=</div>
-                      <div className="text-center">
-                        <p className="text-sm text-muted-foreground mb-1">Total Liabilities & Equity</p>
-                        <p className="text-2xl font-bold text-blue-700 dark:text-blue-400">
-                          {formatCurrency(data.totalLiabilitiesAndEquity, currency.code)}
-                        </p>
-                      </div>
-                    </div>
-                    {Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity) < 0.01 ? (
-                      <div className="mt-4 text-center">
-                        <Badge className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20">
-                          ✓ Balanced
-                        </Badge>
-                      </div>
-                    ) : (
-                      <div className="mt-4 text-center">
-                        <Badge variant="destructive">
-                          ⚠ Imbalance: {formatCurrency(Math.abs(data.totalAssets - data.totalLiabilitiesAndEquity), currency.code)}
-                        </Badge>
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
               </CardContent>
             </Card>
           );
-        })}
-      </div>
+        })
+      )}
     </div>
   );
 }

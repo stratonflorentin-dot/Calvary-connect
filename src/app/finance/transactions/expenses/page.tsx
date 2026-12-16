@@ -11,11 +11,13 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { Receipt, ArrowLeft, RefreshCw, Plus, Trash2, Edit2, TrendingDown, FileText, AlertCircle, CreditCard } from "lucide-react";
+import { Receipt, ArrowLeft, RefreshCw, Plus, Trash2, Edit2, TrendingDown, FileText, AlertCircle, CreditCard, Loader2 } from "lucide-react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { formatAmount, formatDate } from "@/lib/utils";
 import { normalizeCurrency, REPORTING_CURRENCY } from "@/lib/finance/multi-currency";
+import { EXPENSE_CATEGORY_COA_MAP } from "@/services/chart-of-accounts-service";
+import { isMissingFunction } from "@/lib/finance/customer-payment";
 
 type Expense = {
   id?: string;
@@ -27,25 +29,51 @@ type Expense = {
   vendor: string;
   status: string;
   tax_deductible?: boolean;
-  vendor_bill_id?: string;
+  account_code?: string | null;
+  // Set when the expense is already in the books (petty cash, payroll):
+  // such an expense must never get a supplier bill, or the cost counts twice.
+  journal_entry_id?: string | null;
 };
 
-type VendorBill = {
+// A supplier bill (invoices row, type 'payable') made from an expense.
+type SupplierBill = {
   id: string;
-  bill_number: string;
-  vendor_name: string;
-  amount: number;
-  currency: string;
-  due_date: string;
+  invoice_number: string;
+  vendor: string | null;
+  customer_name: string | null;
+  total_amount: number | null;
+  amount: number | null;
+  paid_amount: number | null;
+  currency: string | null;
   status: string;
+  source_expense_id: string;
 };
+
+type CostAccount = { code: string; name: string; currency: string | null };
+const COST_CATEGORIES = ["COST_OF_SALES", "OPERATING_EXPENSES", "OTHER_EXPENSES", "ASSETS"];
+
+// The default account for an expense: its own account, else its category's,
+// in the expense's currency (non-TZS accounts carry a "-USD"-style suffix).
+function defaultAccountFor(expense: Pick<Expense, "account_code" | "category" | "currency">, accounts: CostAccount[]): string {
+  const cur = normalizeCurrency(expense.currency);
+  const ok = (code: string | null | undefined) =>
+    !!code && accounts.some((a) => a.code === code && normalizeCurrency(a.currency) === cur);
+  if (ok(expense.account_code)) return expense.account_code!;
+  const base = EXPENSE_CATEGORY_COA_MAP[expense.category] || EXPENSE_CATEGORY_COA_MAP["other"];
+  const code = cur === "TZS" ? base : `${base}-${cur}`;
+  return ok(code) ? code : "";
+}
 
 export default function ExpensesPage() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [vendorBills, setVendorBills] = useState<VendorBill[]>([]);
-  const [bankAccounts, setBankAccounts] = useState<any[]>([]);
+  const [bills, setBills] = useState<SupplierBill[]>([]);
+  // false until migration 156 is run: bills can't be made from expenses yet.
+  const [billsReady, setBillsReady] = useState(true);
+  const [costAccounts, setCostAccounts] = useState<CostAccount[]>([]);
+  const [billing, setBilling] = useState<Expense | null>(null);
+  const [billForm, setBillForm] = useState({ account: "", due_date: "" });
   const [modal, setModal] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [autoCreateBill, setAutoCreateBill] = useState(true);
@@ -62,27 +90,26 @@ export default function ExpensesPage() {
   });
 
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
-  const [paymentModal, setPaymentModal] = useState<VendorBill | null>(null);
-  const [paymentForm, setPaymentForm] = useState({
-    amount: "",
-    payment_date: "",
-    payment_method: "bank_transfer",
-    bank_account_id: "",
-    reference: "",
-  });
 
   const loadExpenses = async () => {
     setLoading(true);
     try {
-      const [expensesData, billsData, bankAccountsData] = await Promise.all([
+      const [expensesData, billsData, accountsData] = await Promise.all([
         supabase.from("expenses").select("*").order("date", { ascending: false }),
-        supabase.from("vendor_bills").select("*"),
-        supabase.from("bank_accounts").select("*"),
+        supabase
+          .from("invoices")
+          .select("id, invoice_number, vendor, customer_name, total_amount, amount, paid_amount, currency, status, source_expense_id")
+          .eq("type", "payable")
+          .not("source_expense_id", "is", null),
+        supabase.from("accounts").select("code, name, currency").in("category", COST_CATEGORIES).eq("is_postable", true).order("code"),
       ]);
+      if (expensesData.error) throw expensesData.error;
 
       setExpenses(expensesData.data || []);
-      setVendorBills(billsData.data || []);
-      setBankAccounts(bankAccountsData.data || []);
+      // An error here means invoices.source_expense_id doesn't exist yet.
+      setBillsReady(!billsData.error);
+      setBills((billsData.data || []) as SupplierBill[]);
+      setCostAccounts((accountsData.data || []) as CostAccount[]);
     } catch (err) {
       console.error("Error loading expenses:", err);
       toast({ title: "Error", description: "Failed to load expenses", variant: "destructive" });
@@ -98,6 +125,19 @@ export default function ExpensesPage() {
   const saveExpense = async () => {
     if (!expenseForm.description || !expenseForm.amount || !expenseForm.date) {
       toast({ title: "Validation Error", description: "Please fill in all required fields", variant: "destructive" });
+      return;
+    }
+
+    const linkedBill = editingExpense?.id ? bills.find((b) => b.source_expense_id === editingExpense.id && b.status !== "cancelled") : undefined;
+    if (
+      linkedBill &&
+      (parseFloat(expenseForm.amount) !== Number(editingExpense!.amount) || normalizeCurrency(expenseForm.currency) !== normalizeCurrency(editingExpense!.currency))
+    ) {
+      toast({
+        title: "This expense has a supplier bill",
+        description: `Bill ${linkedBill.invoice_number} is already in the books, so its amount and currency can't change here. Adjust the bill instead.`,
+        variant: "destructive",
+      });
       return;
     }
 
@@ -128,26 +168,22 @@ export default function ExpensesPage() {
 
       if (error) throw error;
 
-      // Auto-create vendor bill if enabled and vendor is provided
-      if (autoCreateBill && expenseForm.vendor && !editingExpense?.vendor_bill_id) {
-        const billNumber = `VB-${Date.now().toString().slice(-8)}`;
-        const billData = {
-          bill_number: billNumber,
-          vendor_name: expenseForm.vendor,
-          amount: expenseData.amount,
-          currency: expenseData.currency,
-          due_date: expenseForm.date,
-          status: "pending",
-          expense_ids: [savedExpense.id],
-        };
-
-        const { error: billError, data: bill } = await supabase.from("vendor_bills").insert(billData).select().single();
-        if (!billError && bill) {
-          // Link expense to vendor bill
-          await supabase.from("expenses").update({ vendor_bill_id: bill.id }).eq("id", savedExpense.id);
-          toast({ variant: "success", title: "Success", description: "Expense saved and vendor bill created automatically" });
+      // Auto-create a supplier bill for a new, unpaid expense with a vendor.
+      if (!editingExpense && autoCreateBill && billsReady && expenseForm.vendor && expenseData.status !== "paid") {
+        const account = defaultAccountFor(expenseData, costAccounts);
+        if (!account) {
+          toast({
+            variant: "success",
+            title: "Expense saved",
+            description: `No ${normalizeCurrency(expenseData.currency)} expense account matches "${expenseData.category || "other"}". Use "Create Bill" to pick one.`,
+          });
         } else {
-          toast({ variant: "success", title: "Success", description: "Expense saved (vendor bill creation failed)" });
+          const { error: billError, data: bill } = await createBill(savedExpense, account, expenseForm.date);
+          toast(
+            billError
+              ? { title: "Expense saved, bill not created", description: billError.message, variant: "destructive" }
+              : { variant: "success", title: "Expense saved", description: `Supplier bill ${(bill as any)?.invoice_number ?? ""} created and recorded in the books.` },
+          );
         }
       } else {
         toast({ variant: "success", title: "Success", description: editingExpense ? "Expense updated" : "Expense saved" });
@@ -203,96 +239,52 @@ export default function ExpensesPage() {
     setModal("expense");
   };
 
-  const createVendorBill = async (expense: Expense) => {
+  // Saves a supplier bill for this expense and records its cost in the
+  // books (migration 156), in one step on the server.
+  const createBill = (expense: Expense, account: string, dueDate: string) =>
+    supabase.rpc("create_supplier_bill", {
+      p_vendor: expense.vendor,
+      p_amount: expense.amount,
+      p_currency: normalizeCurrency(expense.currency),
+      p_due_date: dueDate || expense.date,
+      p_expense_account_code: account,
+      p_bill_number: null,
+      p_description: expense.description,
+      p_category: expense.category || null,
+      p_issue_date: expense.date,
+      p_source_expense_id: expense.id,
+    });
+
+  const openBill = (expense: Expense) => {
     if (!expense.vendor) {
-      toast({ title: "Error", description: "Expense must have a vendor to create a bill", variant: "destructive" });
+      toast({ title: "Add a vendor first", description: "A supplier bill needs the vendor it's owed to.", variant: "destructive" });
       return;
     }
-
-    try {
-      const billNumber = `VB-${Date.now().toString().slice(-8)}`;
-      const billData = {
-        bill_number: billNumber,
-        vendor_name: expense.vendor,
-        amount: expense.amount,
-        currency: expense.currency,
-        due_date: expense.date,
-        status: "pending",
-        expense_ids: [expense.id],
-      };
-
-      const { error, data: bill } = await supabase.from("vendor_bills").insert(billData).select().single();
-      if (error) throw error;
-
-      // Link expense to vendor bill
-      await supabase.from("expenses").update({ vendor_bill_id: bill.id }).eq("id", expense.id);
-
-      await loadExpenses();
-      toast({ variant: "success", title: "Success", description: "Vendor bill created" });
-    } catch (err) {
-      console.error("Error creating vendor bill:", err);
-      toast({ title: "Error", description: "Failed to create vendor bill", variant: "destructive" });
+    if (expense.journal_entry_id) {
+      toast({ title: "Already in the books", description: "This expense was paid through petty cash or payroll. A bill would count the cost twice.", variant: "destructive" });
+      return;
     }
+    setBilling(expense);
+    setBillForm({ account: defaultAccountFor(expense, costAccounts), due_date: expense.date });
   };
 
-  const recordPayment = async () => {
-    if (!paymentModal || !paymentForm.amount || !paymentForm.payment_date) {
-      toast({ title: "Validation Error", description: "Please fill in all required fields", variant: "destructive" });
+  const submitBill = async () => {
+    if (!billing || !billForm.account) {
+      toast({ title: "Choose the expense account", variant: "destructive" });
       return;
     }
-    if (!paymentForm.bank_account_id) {
-      toast({ title: "Validation Error", description: "Please select a bank account", variant: "destructive" });
-      return;
-    }
-
     setSubmitting(true);
     try {
-      const paymentAmount = parseFloat(paymentForm.amount);
-
-      // Atomically deducts bank_accounts.current_balance and records the
-      // bank_transactions row in one DB transaction (post_bank_transaction,
-      // supabase/migrations/035_post_bank_transaction_function.sql) instead
-      // of the old plain insert, which never touched the account balance.
-      const { error: txError } = await supabase.rpc("post_bank_transaction", {
-        p_bank_account_id: paymentForm.bank_account_id,
-        p_amount: paymentAmount,
-        p_direction: "out",
-        p_transaction_type: "withdrawal",
-        p_currency: paymentModal.currency,
-        p_description: `Payment for vendor bill ${paymentModal.bill_number} - ${paymentModal.vendor_name}`,
-        p_reference: paymentForm.reference || null,
-        p_reference_type: "vendor_bill",
-        p_reference_id: paymentModal.id,
-        p_transaction_date: paymentForm.payment_date,
-        p_idempotency_key: crypto.randomUUID(),
-      });
-      if (txError) throw txError;
-
-      // Update vendor bill status
-      const { error: billError } = await supabase.from("vendor_bills").update({
-        status: "paid",
-        paid_amount: paymentAmount,
-        paid_date: paymentForm.payment_date,
-      }).eq("id", paymentModal.id);
-      if (billError) throw billError;
-
-      // Update linked expenses to paid
-      const { error: expenseError } = await supabase.from("expenses").update({ status: "paid" }).eq("vendor_bill_id", paymentModal.id);
-      if (expenseError) throw expenseError;
-
+      const { error, data } = await createBill(billing, billForm.account, billForm.due_date);
+      if (error) {
+        if (isMissingFunction(error)) throw new Error("Run database migration 156 first (Supabase SQL Editor).");
+        throw error;
+      }
+      setBilling(null);
       await loadExpenses();
-      setPaymentModal(null);
-      setPaymentForm({
-        amount: "",
-        payment_date: "",
-        payment_method: "bank_transfer",
-        bank_account_id: "",
-        reference: "",
-      });
-      toast({ variant: "success", title: "Success", description: "Payment recorded successfully" });
-    } catch (err) {
-      console.error("Error recording payment:", err);
-      toast({ title: "Error", description: "Failed to record payment", variant: "destructive" });
+      toast({ variant: "success", title: "Supplier bill created", description: `${(data as any)?.invoice_number ?? ""} is recorded in the books. Pay it from Vendor Bills.` });
+    } catch (err: any) {
+      toast({ title: "Couldn't create the bill", description: err?.message ?? String(err), variant: "destructive" });
     } finally {
       setSubmitting(false);
     }
@@ -318,7 +310,8 @@ export default function ExpensesPage() {
   const totalExpenses = reportingExpenses.reduce((sum, e) => sum + e.amount, 0);
   const paidExpenses = reportingExpenses.filter((e) => e.status === "paid").reduce((sum, e) => sum + e.amount, 0);
   const pendingExpenses = reportingExpenses.filter((e) => e.status === "pending").reduce((sum, e) => sum + e.amount, 0);
-  const linkedToBills = expenses.filter((e) => e.vendor_bill_id).length;
+  const billFor = (expense: Expense) => bills.find((b) => b.source_expense_id === expense.id && b.status !== "cancelled");
+  const linkedToBills = expenses.filter((e) => billFor(e)).length;
 
   return (
     <div className="min-h-screen bg-background p-6">
@@ -335,7 +328,7 @@ export default function ExpensesPage() {
 
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-foreground mb-2">Expense Management</h1>
-        <p className="text-muted-foreground">Track expenses and automatically generate vendor bills</p>
+        <p className="text-muted-foreground">Track expenses and turn supplier expenses into bills that go into the books</p>
       </div>
 
       <div className="flex items-center gap-4 mb-6">
@@ -437,72 +430,45 @@ export default function ExpensesPage() {
           </DialogContent>
         </Dialog>
 
-        {/* Payment Modal */}
-        <Dialog open={!!paymentModal} onOpenChange={(open) => setPaymentModal(open ? paymentModal : null)}>
+        {/* Create supplier bill */}
+        <Dialog open={!!billing} onOpenChange={(open) => { if (!open) setBilling(null); }}>
           <DialogContent className="sm:max-w-[500px] max-h-[90vh] overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Record Payment for Vendor Bill</DialogTitle>
+              <DialogTitle>Create Supplier Bill</DialogTitle>
             </DialogHeader>
-            <div className="space-y-4 py-4">
-              {paymentModal && (
-                <>
-                  <div className="p-3 bg-muted/50 rounded-lg">
-                    <p className="text-sm font-medium">Bill: {paymentModal.bill_number}</p>
-                    <p className="text-sm text-muted-foreground">Vendor: {paymentModal.vendor_name}</p>
-                    <p className="text-sm text-muted-foreground">Amount Due: {formatAmount(paymentModal.amount)}</p>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Payment Amount</Label>
-                    <Input
-                      type="number"
-                      value={paymentForm.amount}
-                      onChange={(e) => setPaymentForm({ ...paymentForm, amount: e.target.value })}
-                      placeholder={String(paymentModal.amount)}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Payment Date</Label>
-                    <Input
-                      type="date"
-                      value={paymentForm.payment_date}
-                      onChange={(e) => setPaymentForm({ ...paymentForm, payment_date: e.target.value })}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Bank Account</Label>
-                    <Select
-                      value={paymentForm.bank_account_id}
-                      onValueChange={(value) => setPaymentForm({ ...paymentForm, bank_account_id: value })}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Select bank account" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {bankAccounts.map((account) => (
-                          <SelectItem key={account.id} value={account.id}>
-                            {account.account_number} - {account.bank_name}
-                          </SelectItem>
+            {billing && (
+              <div className="space-y-4 py-4">
+                <div className="p-3 bg-muted/50 rounded-lg text-sm space-y-1">
+                  <p className="font-medium">{billing.description}</p>
+                  <p className="text-muted-foreground">Vendor: {billing.vendor}</p>
+                  <p className="text-muted-foreground">Amount: {normalizeCurrency(billing.currency)} {formatAmount(billing.amount)}</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Expense account</Label>
+                  <Select value={billForm.account} onValueChange={(v) => setBillForm({ ...billForm, account: v })}>
+                    <SelectTrigger><SelectValue placeholder="Choose account" /></SelectTrigger>
+                    <SelectContent>
+                      {costAccounts
+                        .filter((a) => normalizeCurrency(a.currency) === normalizeCurrency(billing.currency))
+                        .map((a) => (
+                          <SelectItem key={a.code} value={a.code}>{a.code} · {a.name}</SelectItem>
                         ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Reference (Optional)</Label>
-                    <Input
-                      value={paymentForm.reference}
-                      onChange={(e) => setPaymentForm({ ...paymentForm, reference: e.target.value })}
-                      placeholder="Payment reference"
-                    />
-                  </div>
-                  <div className="flex gap-2 justify-end">
-                    <Button variant="outline" onClick={() => setPaymentModal(null)}>Cancel</Button>
-                    <Button onClick={recordPayment} disabled={submitting}>
-                      {submitting ? "Recording..." : "Record Payment"}
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">The cost is recorded in the books under this account, owed to the vendor.</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>Due date</Label>
+                  <Input type="date" value={billForm.due_date} onChange={(e) => setBillForm({ ...billForm, due_date: e.target.value })} />
+                </div>
+                <div className="flex gap-2 justify-end">
+                  <Button variant="outline" onClick={() => setBilling(null)} disabled={submitting}>Cancel</Button>
+                  <Button onClick={submitBill} disabled={submitting || !billForm.account}>
+                    {submitting ? <Loader2 className="size-4 animate-spin" /> : "Create Bill"}
+                  </Button>
+                </div>
+              </div>
+            )}
           </DialogContent>
         </Dialog>
       </div>
@@ -579,7 +545,7 @@ export default function ExpensesPage() {
                   </TableRow>
                 ) : (
                   expenses.map((expense) => {
-                    const vendorBill = vendorBills.find((b) => b.id === expense.vendor_bill_id);
+                    const bill = billFor(expense);
                     return (
                       <TableRow key={expense.id}>
                         <TableCell>{formatDate(expense.date)}</TableCell>
@@ -598,41 +564,30 @@ export default function ExpensesPage() {
                         </TableCell>
                         <TableCell className="font-medium text-destructive">{formatAmount(expense.amount)}</TableCell>
                         <TableCell>
-                          {vendorBill ? (
+                          {bill ? (
                             <div className="flex items-center gap-2">
                               <Badge className="bg-primary/10 text-primary border-primary/20">
-                                {vendorBill.bill_number}
+                                {bill.invoice_number}
                               </Badge>
-                              {vendorBill.status === "pending" && (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => {
-                                    setPaymentModal(vendorBill);
-                                    setPaymentForm({
-                                      amount: String(vendorBill.amount),
-                                      payment_date: new Date().toISOString().split('T')[0],
-                                      payment_method: "bank_transfer",
-                                      bank_account_id: bankAccounts[0]?.id || "",
-                                      reference: "",
-                                    });
-                                  }}
-                                  className="text-xs h-7"
-                                  title="Record Payment"
-                                >
-                                  <CreditCard className="size-3" />
+                              {bill.status !== "paid" && (
+                                <Button variant="ghost" size="sm" asChild className="text-xs h-7" title="Pay on the Vendor Bills page">
+                                  <Link href="/finance/invoicing/vendor-bills">
+                                    <CreditCard className="size-3 mr-1" /> Pay
+                                  </Link>
                                 </Button>
                               )}
                             </div>
-                          ) : expense.vendor ? (
+                          ) : expense.vendor && billsReady && !expense.journal_entry_id && expense.status !== "paid" ? (
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => createVendorBill(expense)}
+                              onClick={() => openBill(expense)}
                               className="text-xs h-7"
                             >
                               Create Bill
                             </Button>
+                          ) : expense.journal_entry_id ? (
+                            <span className="text-muted-foreground text-xs">In books</span>
                           ) : (
                             <span className="text-muted-foreground text-xs">-</span>
                           )}

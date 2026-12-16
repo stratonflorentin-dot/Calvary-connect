@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { normalizeCurrency, sortCurrencyKeys } from "@/lib/finance/multi-currency";
+import { fetchAllLedgerLines, inRange } from "@/lib/finance/ledger";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 
@@ -88,32 +89,31 @@ export default function TrialBalancePage() {
   const [loading, setLoading] = useState(true);
   const [accounts, setAccounts] = useState<COA[]>([]);
   const [lines, setLines] = useState<JELine[]>([]);
-  const [from, setFrom] = useState(() => {
-    const d = new Date();
-    d.setMonth(0, 1);
-    return d.toISOString().slice(0, 10);
-  });
+  // Empty = from the first entry: a trial balance is cumulative, and
+  // starting on 1 January dropped every asset/liability opening balance.
+  const [from, setFrom] = useState("");
   const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [search, setSearch] = useState("");
 
   const load = async () => {
     setLoading(true);
     try {
-      const [coaRes, lineRes] = await Promise.all([
-        supabase.from("accounts").select("id, code, name, type:category, currency, balance:current_balance").eq("is_active", true),
-        supabase.from("journal_entry_lines").select("*, journal_entries(entry_date, status, currency)"),
+      // All lines, page by page (a single request stopped at 1,000 rows),
+      // reading debit_amount/credit_amount: the old code read debit/credit,
+      // columns that don't exist, so every amount came out as 0.
+      const [coaRes, ledger] = await Promise.all([
+        supabase.from("accounts").select("id, code, name, category, currency").eq("is_active", true),
+        fetchAllLedgerLines(),
       ]);
       setAccounts(coaRes.data ?? []);
-      const flat: JELine[] = (lineRes.data ?? []).map((l: any) => ({
-        account_id: l.account_id,
-        account_code: l.account_code ?? l.code,
+      setLines(ledger.map((l) => ({
+        account_code: l.account_code,
         debit: l.debit,
         credit: l.credit,
-        currency: normalizeCurrency(l.journal_entries?.currency ?? l.currency),
-        entry_date: l.journal_entries?.entry_date ?? l.entry_date,
-        status: l.journal_entries?.status ?? l.status,
-      }));
-      setLines(flat);
+        currency: l.currency,
+        entry_date: l.entry_date,
+        status: l.posted ? "posted" : "draft",
+      })));
     } catch (err: any) {
       console.error("[trial-balance]", err);
     } finally {
@@ -124,17 +124,12 @@ export default function TrialBalancePage() {
   useEffect(() => { load(); }, []);
 
   const rowsByCurrency = useMemo<Record<string, Row[]>>(() => {
-    const fromMs = new Date(from).getTime();
-    const toMs = new Date(to).getTime() + 24 * 60 * 60 * 1000 - 1;
 
     const buckets: Record<string, Map<string, Row>> = {};
 
     for (const l of lines) {
-      if (l.status && l.status !== "posted") continue;
-      if (l.entry_date) {
-        const t = new Date(l.entry_date).getTime();
-        if (t < fromMs || t > toMs) continue;
-      }
+      if (l.status !== "posted") continue;
+      if (!inRange(l.entry_date ?? null, from || null, to || null)) continue;
       const cur = normalizeCurrency(l.currency);
       if (!buckets[cur]) buckets[cur] = new Map();
       const key = l.account_code ?? l.account_id ?? "unknown";
@@ -144,7 +139,7 @@ export default function TrialBalancePage() {
         row = {
           code: acc?.code ?? key,
           name: acc?.name ?? "(uncatalogued)",
-          type: classifyType(acc?.account_type ?? acc?.category),
+          type: classifyType(acc?.category ?? acc?.account_type),
           debit: 0,
           credit: 0,
           balance: 0,
@@ -207,7 +202,7 @@ export default function TrialBalancePage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `trial-balance-${from}-to-${to}.csv`;
+    a.download = `trial-balance-${from || "start"}-to-${to}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -217,7 +212,7 @@ export default function TrialBalancePage() {
     doc.setFontSize(18);
     doc.text("Trial Balance", 14, 22);
     doc.setFontSize(11);
-    doc.text(`Period: ${from} to ${to}`, 14, 30);
+    doc.text(from ? `Period: ${from} to ${to}` : `As of ${to}`, 14, 30);
     let y = 40;
     for (const cur of currencies) {
       const t = totalsByCurrency[cur];
@@ -234,7 +229,7 @@ export default function TrialBalancePage() {
       });
       y = (doc as any).lastAutoTable.finalY + 12;
     }
-    doc.save(`trial-balance-${from}-to-${to}.pdf`);
+    doc.save(`trial-balance-${from || "start"}-to-${to}.pdf`);
   };
 
   return (

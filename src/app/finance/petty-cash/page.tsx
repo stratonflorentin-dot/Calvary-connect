@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { PageHeader, SectionCard, StatCard, EmptyState } from "@/components/shell";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ import { supabase } from "@/lib/supabase";
 import { toast } from "@/hooks/use-toast";
 import { formatCurrency } from "@/components/ui/currency-badge";
 import { format } from "date-fns";
+import { isMissingFunction } from "@/lib/finance/customer-payment";
 import { ArrowDownCircle, ArrowLeft, ArrowUpCircle, Loader2, Plus, Smartphone, Wallet } from "lucide-react";
 
 // Petty Cash — a simple debit/credit ledger for a cash box a Cashier
@@ -64,7 +65,11 @@ export default function PettyCashPage() {
   // Explicitly resolved from the Chart of Accounts rather than a hardcoded
   // code, same as bank_accounts.coa_account_code links a bank account to
   // its COA row — shown on the page so the link is visible, not silent.
-  const [pettyCashAccount, setPettyCashAccount] = useState<{ code: string; name: string } | null>(null);
+  const [pettyCashAccount, setPettyCashAccount] = useState<{ code: string; name: string; currency: string } | null>(null);
+  // The cash box is kept in its linked account's currency.
+  const cur = pettyCashAccount?.currency ?? "TZS";
+  // One key per entry: a double-click or retry can't record it twice.
+  const submitKeyRef = useRef<string | null>(null);
   const [assetAccounts, setAssetAccounts] = useState<ExpenseAccountOption[]>([]);
   const [changeAccountOpen, setChangeAccountOpen] = useState(false);
   const [newLinkedCode, setNewLinkedCode] = useState("");
@@ -95,7 +100,15 @@ export default function PettyCashPage() {
     }
     const list = (data as TxnRow[]) ?? [];
     setRows(list);
-    setBalance(list[0]?.running_balance ?? 0);
+    // The balance is the most recently recorded entry's running balance,
+    // not the latest-dated one: a back-dated entry is still the newest.
+    const { data: dbBalance, error: balErr } = await supabase.rpc("petty_cash_balance");
+    if (!balErr && dbBalance !== null && dbBalance !== undefined) {
+      setBalance(Number(dbBalance));
+    } else {
+      const newest = [...list].sort((a: any, b: any) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))[0];
+      setBalance(Number(newest?.running_balance ?? 0));
+    }
     setLoading(false);
   };
 
@@ -109,7 +122,7 @@ export default function PettyCashPage() {
       .eq("id", true)
       .maybeSingle();
     const acct = (setting as any)?.accounts ?? null;
-    if (acct) setPettyCashAccount({ code: acct.code, name: acct.name });
+    if (acct) setPettyCashAccount({ code: acct.code, name: acct.name, currency: acct.currency ?? "TZS" });
     else setPettyCashAccount(null);
 
     // Funding source is scoped to the linked account's own currency — a
@@ -173,6 +186,7 @@ export default function PettyCashPage() {
     setFundingAccountId("");
     setPaymentMethod("cash");
     setMobileMoneyAccountId("");
+    submitKeyRef.current = null;
   };
 
   const submit = async () => {
@@ -202,12 +216,43 @@ export default function PettyCashPage() {
       return;
     }
     if (type === "debit" && paymentMethod === "cash" && amt > balance) {
-      toast({ title: "Insufficient petty cash balance", description: `Current balance is ${formatCurrency(balance, "TZS")}.`, variant: "destructive" });
+      toast({ title: "Insufficient petty cash balance", description: `Current balance is ${formatCurrency(balance, cur)}.`, variant: "destructive" });
       return;
     }
 
     setSaving(true);
     try {
+      // One step on the server (migration 156): books, petty cash record and
+      // expense together, with the balance worked out under a lock.
+      const { data: recorded, error: rpcErr } = await supabase.rpc("record_petty_cash", {
+        p_type: type,
+        p_amount: amt,
+        p_date: date,
+        p_description: description.trim(),
+        p_reference: reference.trim() || null,
+        p_expense_account_code: type === "debit" ? accountCode : null,
+        p_payment_method: type === "debit" ? paymentMethod : "cash",
+        p_mobile_money_account_id: type === "debit" && paymentMethod === "mobile_money" ? mobileMoneyAccountId : null,
+        p_funding_account_id: type === "credit" ? fundingAccountId : null,
+        p_idempotency_key: (submitKeyRef.current ??= crypto.randomUUID()),
+      });
+      if (!rpcErr) {
+        const row = recorded as any;
+        toast({
+          variant: "success",
+          title: `${row?.transaction_number ?? "Entry"} recorded`,
+          description: paymentMethod === "mobile_money" && type === "debit"
+            ? "Paid via mobile money — cash box balance unchanged."
+            : `New balance: ${formatCurrency(Number(row?.running_balance ?? 0), cur)}`,
+        });
+        setEntryOpen(false);
+        resetForm();
+        load();
+        return;
+      }
+      if (!isMissingFunction(rpcErr)) throw rpcErr;
+
+      // Older database (156 not run yet): the previous step-by-step way.
       const { data: transactionNumber, error: numErr } = await supabase.rpc("next_doc_number", { p_type: "petty_cash" });
       if (numErr) throw numErr;
 
@@ -224,15 +269,15 @@ export default function PettyCashPage() {
             is_posted: false,
             status: "draft",
             reference_type: "petty_cash",
-            currency: "TZS",
+            currency: cur,
           })
           .select("id")
           .single();
         if (jeErr) throw jeErr;
 
         const { error: lineErr } = await supabase.from("journal_entry_lines").insert([
-          { journal_entry_id: je.id, account_code: accountCode, debit_amount: amt, credit_amount: 0, description: description.trim(), currency: "TZS" },
-          { journal_entry_id: je.id, account_code: pettyCashAccount.code, debit_amount: 0, credit_amount: amt, description: description.trim(), currency: "TZS" },
+          { journal_entry_id: je.id, account_code: accountCode, debit_amount: amt, credit_amount: 0, description: description.trim(), currency: cur },
+          { journal_entry_id: je.id, account_code: pettyCashAccount.code, debit_amount: 0, credit_amount: amt, description: description.trim(), currency: cur },
         ]);
         if (lineErr) throw lineErr;
 
@@ -249,12 +294,12 @@ export default function PettyCashPage() {
           p_amount: amt,
           p_direction: "out",
           p_transaction_type: "petty_cash_mobile_payment",
-          p_currency: "TZS",
+          p_currency: cur,
           p_description: `Petty cash (mobile money): ${description.trim()}`,
           p_reference_type: "petty_cash",
           p_transaction_date: date,
           p_contra_account_code: accountCode,
-          p_idempotency_key: crypto.randomUUID(),
+          p_idempotency_key: (submitKeyRef.current ??= crypto.randomUUID()),
         });
         if (txnErr) throw txnErr;
         journalEntryId = (txn as any)?.journal_entry_id ?? null;
@@ -267,12 +312,12 @@ export default function PettyCashPage() {
           p_amount: amt,
           p_direction: "out",
           p_transaction_type: "petty_cash_replenishment",
-          p_currency: "TZS",
+          p_currency: cur,
           p_description: `Petty cash top-up: ${description.trim()}`,
           p_reference_type: "petty_cash",
           p_transaction_date: date,
           p_contra_account_code: pettyCashAccount.code,
-          p_idempotency_key: crypto.randomUUID(),
+          p_idempotency_key: (submitKeyRef.current ??= crypto.randomUUID()),
         });
         if (txnErr) throw txnErr;
         journalEntryId = (txn as any)?.journal_entry_id ?? null;
@@ -316,7 +361,7 @@ export default function PettyCashPage() {
           account_code: accountCode,
           date,
           status: "paid",
-          currency: "TZS",
+          currency: cur,
           payment_method: paymentMethod,
           client_reference: reference.trim() || null,
           journal_entry_id: journalEntryId,
@@ -331,7 +376,7 @@ export default function PettyCashPage() {
         title: `${transactionNumber} recorded`,
         description: paymentMethod === "mobile_money" && type === "debit"
           ? "Paid via mobile money — cash box balance unchanged."
-          : `New balance: ${formatCurrency(newBalance, "TZS")}`,
+          : `New balance: ${formatCurrency(newBalance, cur)}`,
       });
       setEntryOpen(false);
       resetForm();
@@ -372,7 +417,7 @@ export default function PettyCashPage() {
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <StatCard label="Current balance" value={formatCurrency(balance, "TZS")} icon={Wallet} accent="bg-primary/10 text-primary" />
+        <StatCard label="Current balance" value={formatCurrency(balance, cur)} icon={Wallet} accent="bg-primary/10 text-primary" />
       </div>
 
       {pettyCashAccount ? (
@@ -435,10 +480,10 @@ export default function PettyCashPage() {
                       </div>
                     </TableCell>
                     <TableCell className={`text-right font-mono ${r.type === "credit" ? "text-success" : "text-destructive"}`}>
-                      {r.type === "credit" ? "+" : "-"}{formatCurrency(r.amount, "TZS")}
+                      {r.type === "credit" ? "+" : "-"}{formatCurrency(r.amount, cur)}
                     </TableCell>
                     <TableCell className="text-right font-mono">
-                      {r.type === "debit" && r.payment_method === "mobile_money" ? "—" : formatCurrency(r.running_balance, "TZS")}
+                      {r.type === "debit" && r.payment_method === "mobile_money" ? "—" : formatCurrency(r.running_balance, cur)}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -477,7 +522,7 @@ export default function PettyCashPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Amount (TZS) *</Label>
+                <Label className="text-xs">Amount ({cur}) *</Label>
                 <Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0" />
               </div>
               <div className="space-y-1">

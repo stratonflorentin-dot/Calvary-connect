@@ -6,6 +6,7 @@ import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatCurrency } from "@/components/ui/currency-badge";
+import { fetchAllLedgerLines } from "@/lib/finance/ledger";
 import { normalizeCurrency, REPORTING_CURRENCY, sortCurrencyKeys } from "@/lib/finance/multi-currency";
 import { loadRateMap } from "@/lib/finance/fx";
 import {
@@ -82,11 +83,10 @@ function computeRowsByCurrency(accounts: COAAccount[], lines: JEL[], fromMs: num
   };
 
   for (const l of lines) {
-    if (l.status && l.status !== "posted") continue;
-    if (l.entry_date) {
-      const t = new Date(l.entry_date).getTime();
-      if (t < fromMs || t > toMs) continue;
-    }
+    if (l.status !== "posted") continue;
+    if (!l.entry_date) continue; // an undated line belongs to no period
+    const t = new Date(l.entry_date).getTime();
+    if (t < fromMs || t > toMs) continue;
     const key = l.account_code ?? l.account_id ?? "";
     if (!key) continue;
     const acc = accounts.find((a) => (a.code ?? a.id) === key);
@@ -127,19 +127,20 @@ export default function ProfitLossPage() {
   const load = async () => {
     setLoading(true);
     try {
-      const [coaRes, jeRes] = await Promise.all([
+      // All lines, page by page: a single request stopped at 1,000 rows,
+      // so a busy ledger silently lost revenue and costs from the report.
+      const [coaRes, ledger] = await Promise.all([
         supabase.from("accounts").select("*"),
-        supabase.from("journal_entry_lines").select("*, journal_entries(entry_date, status, currency)"),
+        fetchAllLedgerLines(),
       ]);
       setAccounts((coaRes.data ?? []) as COAAccount[]);
-      const flat: JEL[] = (jeRes.data ?? []).map((l: any) => ({
+      const flat: JEL[] = ledger.map((l) => ({
         account_code: l.account_code,
-        account_id: l.account_id,
-        debit_amount: l.debit_amount,
-        credit_amount: l.credit_amount,
-        entry_date: l.journal_entries?.entry_date ?? l.entry_date,
-        status: l.journal_entries?.status ?? l.status,
-        currency: normalizeCurrency(l.journal_entries?.currency ?? l.currency),
+        debit_amount: l.debit,
+        credit_amount: l.credit,
+        entry_date: l.entry_date,
+        status: l.posted ? "posted" : "draft",
+        currency: l.currency,
       }));
       setLines(flat);
     } finally {
