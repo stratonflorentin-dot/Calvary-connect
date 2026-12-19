@@ -512,6 +512,13 @@ export const ROUTE_CONFIG: RouteConfig[] = [
   },
   // Financial Reports
   {
+    path: "/finance/reports/trip-profitability",
+    label: "Trip Profitability",
+    allowedRoles: ["CEO", "ADMIN", "ACCOUNTANT"],
+    category: "finance",
+    showInNavigation: false,
+  },
+  {
     path: "/finance/reports/profit-loss",
     label: "Profit & Loss",
     allowedRoles: ["CEO", "ADMIN", "ACCOUNTANT"],

@@ -543,13 +543,16 @@ export async function markPayrollPaidAction(id: string, accessToken: string, ban
     try {
       await supabaseAdmin.from("notifications").insert({
         user_id: record.driver_id,
-        category: "general",
+        // notifications has type + module (both NOT NULL), not category/severity:
+        // the old columns made every "Payroll Paid" notice fail to save.
+        type: "success",
+        module: "payroll",
         title: "Payroll Paid",
         message:
           loanDeductionAmount > 0
             ? `Your payroll of TZS ${Number(record.amount).toLocaleString()} has been processed — TZS ${netPayAmount.toLocaleString()} disbursed after TZS ${loanDeductionAmount.toLocaleString()} advance recovery.`
             : `Your payroll of TZS ${Number(record.amount).toLocaleString()} has been disbursed.`,
-        severity: "success",
+        read: false,
         created_at: now,
       });
     } catch (notifErr) {

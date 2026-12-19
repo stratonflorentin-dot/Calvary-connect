@@ -29,3 +29,10 @@ schema from test156 and needs migrations 106, 155, 156, 157 and 158:
     node supabase/tests/test157.mjs
 
 All of these run on every push in `.github/workflows/ci.yml` (job "Finance database tests").
+
+test159 covers migration 159, trip_profitability(): revenue from invoices
+without VAT, less issued POD claims (or the trip price while not invoiced),
+costs by source, one row per currency so amounts never blend, and the
+CEO/ADMIN/ACCOUNTANT-only access. It needs only migration 159:
+
+    node supabase/tests/test159.mjs

@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Landmark,
   Receipt,
+  Route,
   Scale,
   TrendingDown,
   TrendingUp,
@@ -22,6 +23,13 @@ const REPORTS = [
     title: "Profit & Loss",
     description: "Income statement by period and currency.",
     tone: "bg-primary/10 text-primary",
+  },
+  {
+    href: "/finance/reports/trip-profitability",
+    icon: Route,
+    title: "Trip Profitability",
+    description: "Profit per trip after fuel, driver and subcontractor costs.",
+    tone: "bg-lime-100 text-lime-700",
   },
   {
     href: "/finance/reports/balance-sheet",

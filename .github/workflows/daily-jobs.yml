@@ -29,3 +29,19 @@ jobs:
             echo "::error::Preventive maintenance scan failed (HTTP $status). If it is 401, CRON_SECRET in Vercel does not match the GitHub secret."
             exit 1
           fi
+
+  reminders:
+    name: Expiry and overdue-invoice reminders
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send today's reminders
+        run: |
+          status=$(curl -s -o /tmp/response.json -w "%{http_code}" -X POST \
+            "https://calvary-connect.vercel.app/api/workflow/daily-reminders" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}")
+          echo "HTTP status: $status"
+          cat /tmp/response.json
+          if [ "$status" -ge 300 ]; then
+            echo "::error::Daily reminders failed (HTTP $status). 207 means some reminders were refused (see errors above); 401 means CRON_SECRET in Vercel does not match the GitHub secret."
+            exit 1
+          fi

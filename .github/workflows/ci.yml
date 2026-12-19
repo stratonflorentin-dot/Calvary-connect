@@ -77,6 +77,7 @@ jobs:
           node supabase/tests/test155.mjs supabase/migrations/130_fix_post_bank_transaction_stale_journal_entry_id.sql supabase/migrations/155_atomic_payments.sql
           node supabase/tests/test156.mjs supabase/migrations/155_atomic_payments.sql supabase/migrations/156_supplier_bills_petty_cash_cashier_posting.sql
           node supabase/tests/test157.mjs
+          node supabase/tests/test159.mjs
 
   security:
     name: Security Scan

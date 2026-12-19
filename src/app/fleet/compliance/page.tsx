@@ -267,7 +267,7 @@ export default function CompliancePage() {
       .in("role", MANAGER_ROLES);
     if (!managers || managers.length === 0) return;
     await supabase.from("notifications").insert(
-      managers.map((m: any) => ({ user_id: m.id, type: "compliance", title, message, read: false })),
+      managers.map((m: any) => ({ user_id: m.id, type: "compliance", module: "compliance", title, message, read: false })),
     );
   };
 
@@ -463,6 +463,7 @@ export default function CompliancePage() {
           (managers ?? []).map((m: any) => ({
             user_id: m.id,
             type: "compliance",
+            module: "compliance", // NOT NULL on notifications: rows without it were refused
             title: r.days! < 0 ? "Compliance document EXPIRED" : "Compliance renewal due",
             message,
             read: false,

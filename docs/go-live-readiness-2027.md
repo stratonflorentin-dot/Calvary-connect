@@ -112,9 +112,16 @@ browser's token to its calls.
      invoice, payments, bank and petty cash not in the books, and the trial
      balance.
    - Still to add: bank reconciliation status per account.
-2. **Trip profitability.** For each trip: revenue minus fuel, allowances,
-   tolls and repairs. The views from migration 061 already exist; they need
-   a page and a monthly summary for the CEO.
+2. ~~Trip profitability~~: **done.** Finance Reports → Trip Profitability
+   (migration 159).
+   - Per trip and currency: revenue without VAT, less POD claims, minus
+     fuel, other vehicle costs, driver receipts and subcontractor bills.
+   - Trips not invoiced yet use the trip price and are marked.
+   - The 061 view read revenue from an empty table and blended currencies;
+     it is now marked as superseded.
+   - Still to add: a vehicle and route summary built on the same function,
+     and splitting fuel bought on a driver advance from fuel logged as a
+     vehicle cost (both count today, so one trip can count fuel twice).
 3. **TRA EFD/VFD integration** for customer invoices, so a fiscal receipt is
    issued when an invoice is sent, not added later.
 4. **Driver mobile flow, offline first.** Start the trip, log fuel, then
@@ -124,8 +131,12 @@ browser's token to its calls.
    someone presses a button:
    - ~~the daily preventive-maintenance scan~~: **done**, at 06:00 in
      `.github/workflows/daily-jobs.yml`;
-   - insurance and licence expiry reminders;
-   - overdue-invoice reminders.
+   - ~~insurance and licence expiry reminders~~ and ~~overdue-invoice
+     reminders~~: **done**, same workflow, through
+     `/api/workflow/daily-reminders`.
+   - Found on the way: `notifications.module` is NOT NULL, and the two
+     "Run reminders" buttons and the "Payroll Paid" notice left it out, so
+     those notifications were probably never saved. All three now set it.
 6. **Customer portal.** Customers already have tracking codes and public
    quotation links. Add their statement of account and invoice copies there.
 7. **Budgets against actuals.** Compare each month with the 2027 budget for

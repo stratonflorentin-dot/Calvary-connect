@@ -57,6 +57,7 @@ export async function runDriverReminderScan(accessToken: string): Promise<{ sent
       Array.from(recipients).map((userId) => ({
         user_id: userId,
         type: "compliance",
+        module: "compliance", // NOT NULL on notifications: rows without it were refused
         title,
         message,
         read: false,
