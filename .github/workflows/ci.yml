@@ -129,3 +129,9 @@ jobs:
       # time in deploy.yml, not here, so no secrets are exposed to PR builds.
       - name: Build Next.js app
         run: npm run build
+        env:
+          # The app refuses to build without a Supabase address. These are
+          # placeholders that no request ever reaches; the real public values
+          # live in Vercel, which builds the deployed site itself.
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder-anon-key

@@ -5,9 +5,10 @@ name: Deploy — Production
 # PR-triggered builds. PR validation (lint, typecheck, tests, build) lives in
 # ci.yml, which contains no secrets.
 
+# The site is deployed by Vercel's Git integration (calvary-connect.vercel.app).
+# This older Firebase deploy failed on every push, as its secrets are not set,
+# so it now runs only when started by hand from the Actions tab.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 env:
