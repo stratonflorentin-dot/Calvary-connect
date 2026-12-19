@@ -19,3 +19,10 @@ test156 covers migration 156: cashiers posting through trusted functions,
 supplier bills recorded in the books (expense / Accounts Payable 2101),
 paying and recording older bills, bills made from expenses (no double
 counting), and one-step petty cash with the right running balance.
+
+test157 covers migration 157: create_customer_invoice (numbering, VAT and WHT,
+credit limit, send in the same step) and verify_pod (one invoice per
+delivery, operators leave a draft, a failed posting undoes the whole step).
+It reads its base schema from test156 and needs migrations 106, 155, 156 and 157:
+
+    node supabase/tests/test157.mjs

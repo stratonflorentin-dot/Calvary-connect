@@ -58,29 +58,21 @@ browser's token to its calls.
    Then check that the Trial Balance balances.
 7. **Chart of accounts.** Account 2001 is a duplicate of 2101 (Payables).
    Make sure nothing posts to 2001, then deactivate it.
-8. **Document numbers.** Invoice numbers come from `INV-<trip number>` or
-   from the time of day (`INV-<8 digits>`). Start 2027 on one numbering
-   series, the `next_doc_number` function the shipments already use, so TRA
-   receipts and statements line up.
+8. **Document numbers.** Once migration 157 is run, new invoices are numbered
+   from one series (`INV-00001`…). To start 2027 at a round number, set
+   `document_sequences.next_number` for `invoice` before the first January
+   invoice.
 
 ## 3. Still to do (ranked by risk)
 
 ### High
-- **Customer invoices are saved from the browser.** The browser writes the
-  table directly, and only the database rules stop mistakes. Supplier bills,
-  payments and petty cash now go through one database function each, so they
-  are all-or-nothing. Customer invoices still go through two steps: insert,
-  then `send_invoice`. Give them a single `create_customer_invoice` function
-  in the same way, with one numbering series and the credit-limit check
-  inside it.
-- **POD verification is several separate steps:**
-  1. Update the POD.
-  2. Insert the invoice.
-  3. Post it to the books.
-  4. Update the trip.
-
-  If one step fails halfway, the records disagree, for example a verified
-  POD with no invoice. Move all four into one database function.
+- ~~Customer invoices saved from the browser~~ and ~~POD verification in
+  separate steps~~: **done in migration 157.**
+  - `create_customer_invoice` numbers invoices from the `invoice` series,
+    works out VAT and WHT, and enforces the credit limit in the database.
+  - `verify_pod` verifies the POD, raises and posts the invoice, and marks
+    the trip delivered. All of it happens, or none of it does.
+  - The pages fall back to the old way until 157 is run.
 - **Trip revenue and VAT.** The automatic invoice treats the trip amount as
   excluding VAT and adds 18% (0% for transit). Confirm with the accountant
   whether sales staff enter trip prices with or without VAT.

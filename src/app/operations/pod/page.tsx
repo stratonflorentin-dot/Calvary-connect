@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
+import { isMissingFunction } from "@/lib/finance/customer-payment";
 import { useToast } from "@/hooks/use-toast";
 import { useRole } from "@/hooks/use-role";
 import { PageShell } from "@/components/shell";
@@ -157,11 +158,31 @@ export default function PODPage() {
   const verifyPOD = async (pod: POD) => {
     if (!confirm(`Verify POD ${pod.pod_number}? This will generate an invoice.`)) return;
 
+    // One database step (migration 157): verify the POD, raise its invoice,
+    // post it when the user may post, and mark the trip delivered, together
+    // or not at all.
+    const { data: result, error: rpcError } = await supabase.rpc("verify_pod", { p_pod_id: pod.id });
+    if (!rpcError) {
+      const r = (result ?? {}) as { invoice_number?: string | null; invoice_created?: boolean; invoice_posted?: boolean; note?: string | null };
+      const what = r.invoice_number
+        ? `Invoice ${r.invoice_number} ${r.invoice_created ? "raised" : "already linked"}${r.invoice_posted ? " and in the books" : ""}.`
+        : "";
+      toast({ variant: "success", title: "POD verified", description: [what, r.note].filter(Boolean).join(" ") || undefined });
+      await loadPODs();
+      return;
+    }
+    if (!isMissingFunction(rpcError)) {
+      toast({ title: "POD not verified", description: rpcError.message, variant: "destructive" });
+      return;
+    }
+
+    // Migration 157 not run yet: the old separate steps.
     try {
       const { error } = await supabase.from("proof_of_delivery").update({
         verified: true,
         status: "verified",
-        verified_by: role,
+        // verified_by holds a user id, not a role name.
+        verified_by: (await supabase.auth.getUser()).data.user?.id ?? null,
         verified_at: new Date().toISOString(),
       }).eq("id", pod.id);
 

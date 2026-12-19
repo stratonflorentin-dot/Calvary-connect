@@ -22,7 +22,7 @@ import {
 import { normalizeCurrency, sortCurrencyKeys } from "@/lib/finance/multi-currency";
 import { checkCreditLimit } from "@/lib/finance/credit-check";
 import { postJournalEntry } from "@/lib/finance/journal";
-import { createCustomerPayment } from "@/lib/finance/customer-payment";
+import { createCustomerPayment, isMissingFunction } from "@/lib/finance/customer-payment";
 import { calculateInvoiceTotals } from "@/lib/tanzania-tax-rules";
 import { TRAInvoiceDialog } from "@/components/financial/tra-invoice-dialog";
 import { AuditTrailService } from "@/services/audit-trail-service";
@@ -308,32 +308,59 @@ export default function CustomerInvoicesPage() {
         return;
       }
 
-      const { data, error } = await supabase.from("invoices").insert({
-        customer_id: form.customer_id || null,
-        customer_name: form.customer_name,
-        invoice_number: invoiceNum,
-        client_name: form.customer_name,
-        quotation_id: form.quotation_id || null,
-        amount,
-        subtotal: amount,
-        vat_applicable: form.vat_applicable,
-        vat_amount: vatAmount,
-        wht_applicable: form.wht_applicable,
-        wht_amount: whtAmount,
-        total_amount: totalAmount,
-        total_payable: totalPayable,
-        currency: form.currency,
-        due_date: form.due_date,
-        issue_date: new Date().toISOString().split("T")[0],
-        description: form.description,
-        payment_terms: form.payment_terms,
-        status: "draft",
-        type: "receivable",
-      }).select().maybeSingle();
-      if (error) throw error;
+      // One database step (migration 157): numbering from the invoice
+      // series, VAT/WHT, and the credit limit are all decided there. The
+      // check above only decides whether to ask for an override.
+      let data: any = null;
+      const rpc = await supabase.rpc("create_customer_invoice", {
+        p_customer_name: form.customer_name,
+        p_subtotal: amount,
+        p_currency: form.currency,
+        p_due_date: form.due_date,
+        p_customer_id: form.customer_id || null,
+        p_vat_applicable: form.vat_applicable,
+        p_wht_applicable: form.wht_applicable,
+        p_invoice_number: form.invoice_number || null,
+        p_description: form.description || null,
+        p_payment_terms: form.payment_terms || null,
+        p_quotation_id: form.quotation_id || null,
+        p_override_credit: credit.overridable,
+      });
+      if (!rpc.error) {
+        data = rpc.data;
+      } else if (isMissingFunction(rpc.error)) {
+        // Migration 157 not run yet: the old direct insert.
+        const legacy = await supabase.from("invoices").insert({
+          customer_id: form.customer_id || null,
+          customer_name: form.customer_name,
+          invoice_number: invoiceNum,
+          client_name: form.customer_name,
+          quotation_id: form.quotation_id || null,
+          amount,
+          subtotal: amount,
+          vat_applicable: form.vat_applicable,
+          vat_amount: vatAmount,
+          wht_applicable: form.wht_applicable,
+          wht_amount: whtAmount,
+          total_amount: totalAmount,
+          total_payable: totalPayable,
+          currency: form.currency,
+          due_date: form.due_date,
+          issue_date: new Date().toISOString().split("T")[0],
+          description: form.description,
+          payment_terms: form.payment_terms,
+          status: "draft",
+          type: "receivable",
+        }).select().maybeSingle();
+        if (legacy.error) throw legacy.error;
+        data = legacy.data;
+      } else {
+        throw new Error(String(rpc.error.message || "").replace(/^CREDIT_LIMIT:\s*/, "Credit limit exceeded: "));
+      }
+      const savedNumber: string = data?.invoice_number ?? invoiceNum;
 
       if (data?.id) {
-        await AuditTrailService.logCreate("finance", "invoice", data.id, data, user?.id, `Invoice ${invoiceNum} raised for ${form.customer_name}`);
+        await AuditTrailService.logCreate("finance", "invoice", data.id, data, user?.id, `Invoice ${savedNumber} raised for ${form.customer_name}`);
       }
 
       await loadInvoices();
@@ -352,7 +379,7 @@ export default function CustomerInvoicesPage() {
         description: "",
         payment_terms: "30 days",
       });
-      toast({ variant: "success", title: "Invoice created", description: `${invoiceNum} for ${fmt(totalAmount, form.currency)}` });
+      toast({ variant: "success", title: "Invoice created", description: `${savedNumber} for ${fmt(Number(data?.total_amount ?? totalAmount), form.currency)}` });
     } catch (err: any) {
       toast({ title: "Failed to create", description: err?.message ?? "Unknown error", variant: "destructive" });
     } finally {
