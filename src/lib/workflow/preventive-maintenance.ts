@@ -11,8 +11,6 @@
  */
 
 import { supabase } from "@/lib/supabase";
-import { AuditTrailService } from "@/services/audit-trail-service";
-import { createNotification, fetchOperatorUserIds } from "@/services/notification-service";
 
 /** Default km interval between preventive services when the vehicle doesn't declare one. */
 const DEFAULT_SERVICE_INTERVAL_KM = 10_000;
@@ -143,35 +141,40 @@ export async function runPreventiveMaintenanceScheduler(
   result.created = inserted?.length ?? 0;
   result.createdIds = (inserted ?? []).map((r: any) => r.id);
 
-  await Promise.all(
-    (inserted ?? []).map((r: any) =>
-      AuditTrailService.log({
-        user_id: actorId,
-        module: "maintenance",
-        action: "create",
-        entity_type: "maintenance_request",
-        entity_id: r.id,
-        new_value: r,
-        description: `Preventive maintenance auto-created: ${r.description}`,
-      }),
-    ),
+  // Audit and notifications go through the same client as the inserts:
+  // AuditTrailService and createNotification use the browser client, which
+  // has no session on the server, so those writes were silently refused.
+  // user_id holds a user id, so a scheduled run is logged without one.
+  const auditUser = /^[0-9a-f-]{36}$/i.test(actorId) ? actorId : null;
+  const { error: auditErr } = await db.from("audit_trail").insert(
+    (inserted ?? []).map((r: any) => ({
+      user_id: auditUser,
+      module: "maintenance",
+      action: "create",
+      entity_type: "maintenance_request",
+      entity_id: r.id,
+      new_value: r,
+      description: `Preventive maintenance auto-created${auditUser ? "" : " by the daily scan"}: ${r.description}`,
+    })),
   );
+  if (auditErr) result.errors.push(`audit: ${auditErr.message}`);
 
   try {
-    const operators = await fetchOperatorUserIds();
-    if (operators.length > 0 && result.created > 0) {
-      await Promise.all(
-        operators.map((uid) =>
-          createNotification({
-            userId: uid,
-            title: "Preventive maintenance queued",
-            message: `${result.created} vehicle(s) now have preventive tickets awaiting scheduling.`,
-            type: "warning",
-            module: "maintenance",
-            entityType: "maintenance_request",
-            actionUrl: "/maintenance",
-          }),
-        ),
+    const { data: managers } = await db.from("user_profiles").select("id").in("role", ["OPERATOR", "CEO", "ADMIN"]);
+    if ((managers ?? []).length > 0 && result.created > 0) {
+      const now = new Date().toISOString();
+      await db.from("notifications").insert(
+        (managers ?? []).map((m: { id: string }) => ({
+          user_id: m.id,
+          title: "Preventive maintenance queued",
+          message: `${result.created} vehicle(s) now have preventive tickets awaiting scheduling.`,
+          type: "warning",
+          module: "maintenance",
+          entity_type: "maintenance_request",
+          action_url: "/maintenance",
+          read: false,
+          created_at: now,
+        })),
       );
     }
   } catch {

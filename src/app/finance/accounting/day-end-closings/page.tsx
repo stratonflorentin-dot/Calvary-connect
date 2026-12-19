@@ -12,10 +12,21 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { useRole } from "@/hooks/use-role";
 import { supabase } from "@/lib/supabase";
 import { toast } from "@/hooks/use-toast";
-import { ArrowLeft, CalendarClock, Loader2, Lock, LockOpen, Unlock } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, ClipboardCheck, Loader2, Lock, LockOpen, Unlock } from "lucide-react";
+import { isMissingFunction } from "@/lib/finance/customer-payment";
 
 const CAN_CLOSE_ROLES = ["CEO", "ADMIN"];
+// Accountants prepare the month, so they can see the checklist too.
+const CAN_CHECK_ROLES = ["CEO", "ADMIN", "ACCOUNTANT"];
 const MONTH_NAMES = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+
+interface ChecklistItem {
+  key: string;
+  label: string;
+  count: number;
+  href: string;
+  detail?: { currency: string; difference: number }[];
+}
 
 interface PeriodRow {
   year: number;
@@ -43,12 +54,17 @@ function trailingMonths(count: number): { year: number; month: number }[] {
 export default function DayEndClosingsPage() {
   const { role } = useRole();
   const canClose = CAN_CLOSE_ROLES.includes(String(role || "").toUpperCase());
+  const canCheck = CAN_CHECK_ROLES.includes(String(role || "").toUpperCase());
 
   const [periods, setPeriods] = useState<Record<string, PeriodRow>>({});
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [reopenTarget, setReopenTarget] = useState<{ year: number; month: number } | null>(null);
   const [reopenReason, setReopenReason] = useState("");
+  // Pre-close checklist (migration 158): what is still unfinished in the month.
+  const [checkTarget, setCheckTarget] = useState<{ year: number; month: number; lock: boolean | null } | null>(null);
+  const [checklist, setChecklist] = useState<ChecklistItem[] | null>(null);
+  const [checking, setChecking] = useState(false);
 
   const months = useMemo(() => trailingMonths(15), []);
 
@@ -90,6 +106,29 @@ export default function DayEndClosingsPage() {
     load();
   };
 
+  // Close and Close & Lock show the checklist first; "lock: null" only views it.
+  const openChecklist = async (year: number, month: number, lock: boolean | null) => {
+    setCheckTarget({ year, month, lock });
+    setChecklist(null);
+    setChecking(true);
+    const { data, error } = await supabase.rpc("period_close_checklist", { p_year: year, p_month: month });
+    setChecking(false);
+    if (error) {
+      if (isMissingFunction(error) && lock !== null) {
+        // Migration 158 not run yet: close as before, without the checklist.
+        setCheckTarget(null);
+        close(year, month, lock);
+        return;
+      }
+      toast({ title: "Couldn't load the checklist", description: error.message, variant: "destructive" });
+      setCheckTarget(null);
+      return;
+    }
+    setChecklist(((data as any)?.items ?? []) as ChecklistItem[]);
+  };
+
+  const openCount = (checklist ?? []).reduce((n, i) => n + Number(i.count || 0), 0);
+
   const submitReopen = async () => {
     if (!reopenTarget || !reopenReason.trim()) return;
     const key = `${reopenTarget.year}-${reopenTarget.month}`;
@@ -128,7 +167,7 @@ export default function DayEndClosingsPage() {
 
       {!canClose && (
         <div className="bg-warning/10 border border-warning/20 text-warning rounded-xl p-3 text-sm">
-          Only CEO/ADMIN can close or reopen periods. You can view status here.
+          Only CEO/ADMIN can close or reopen periods. You can view status{canCheck ? " and each open month's checklist" : ""} here.
         </div>
       )}
 
@@ -164,14 +203,19 @@ export default function DayEndClosingsPage() {
                         {r.closedByName ? `${r.closedByName} · ${r.closed_at ? new Date(r.closed_at).toLocaleDateString() : ""}` : "—"}
                       </TableCell>
                       <TableCell className="text-right">
+                        {canCheck && !canClose && r.status === "open" && (
+                          <Button size="sm" variant="outline" onClick={() => openChecklist(year, month, null)} className="gap-1.5">
+                            <ClipboardCheck className="w-3.5 h-3.5" /> Checklist
+                          </Button>
+                        )}
                         {canClose && (
                           <div className="flex justify-end gap-2">
                             {r.status === "open" && (
                               <>
-                                <Button size="sm" variant="outline" disabled={busy} onClick={() => close(year, month, false)} className="gap-1.5">
+                                <Button size="sm" variant="outline" disabled={busy} onClick={() => openChecklist(year, month, false)} className="gap-1.5">
                                   {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LockOpen className="w-3.5 h-3.5" />} Close
                                 </Button>
-                                <Button size="sm" variant="outline" disabled={busy} onClick={() => close(year, month, true)} className="gap-1.5">
+                                <Button size="sm" variant="outline" disabled={busy} onClick={() => openChecklist(year, month, true)} className="gap-1.5">
                                   <Lock className="w-3.5 h-3.5" /> Close &amp; Lock
                                 </Button>
                               </>
@@ -195,6 +239,73 @@ export default function DayEndClosingsPage() {
           </div>
         )}
       </SectionCard>
+
+      <Dialog open={!!checkTarget} onOpenChange={(o) => !o && setCheckTarget(null)}>
+        <DialogContent className="sm:max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle>
+              {checkTarget ? `${MONTH_NAMES[checkTarget.month - 1]} ${checkTarget.year}` : ""}: before closing
+            </DialogTitle>
+          </DialogHeader>
+          {checking || !checklist ? (
+            <div className="flex justify-center py-10"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+          ) : (
+            <div className="space-y-4">
+              <ul className="divide-y divide-border rounded-lg border">
+                {checklist.map((item) => (
+                  <li key={item.key} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
+                    <span className="flex items-center gap-2">
+                      {Number(item.count) === 0
+                        ? <CheckCircle2 className="h-4 w-4 text-success" />
+                        : <AlertTriangle className="h-4 w-4 text-warning" />}
+                      <span>
+                        {item.label}
+                        {item.detail && item.detail.length > 0 && (
+                          <span className="block text-xs text-muted-foreground">
+                            {item.detail.map((d) => `${d.currency} off by ${Number(d.difference).toLocaleString()}`).join(", ")}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                    {Number(item.count) === 0 ? (
+                      <span className="text-xs text-muted-foreground">None</span>
+                    ) : (
+                      <Link href={item.href} className="text-xs font-medium text-primary hover:underline whitespace-nowrap">
+                        {item.key === "trial_balance" ? "Open" : `${item.count} to fix`}
+                      </Link>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-muted-foreground">
+                {openCount === 0
+                  ? "Nothing is left open in this month."
+                  : "Once the month is closed, anything left here can only be recorded in a later month, or after reopening it."}
+              </p>
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setCheckTarget(null)}>
+                  {checkTarget?.lock === null ? "Done" : "Cancel"}
+                </Button>
+                {checkTarget && checkTarget.lock !== null && canClose && (
+                  <Button
+                    variant={openCount === 0 ? "default" : "destructive"}
+                    disabled={busyKey !== null}
+                    onClick={() => {
+                      const t = checkTarget;
+                      setCheckTarget(null);
+                      close(t.year, t.month, !!t.lock);
+                    }}
+                    className="gap-2"
+                  >
+                    {checkTarget.lock ? <Lock className="w-4 h-4" /> : <LockOpen className="w-4 h-4" />}
+                    {openCount === 0 ? (checkTarget.lock ? "Close & Lock" : "Close") : (checkTarget.lock ? "Close & Lock anyway" : "Close anyway")}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!reopenTarget} onOpenChange={(o) => !o && setReopenTarget(null)}>
         <DialogContent className="sm:max-w-[420px]">

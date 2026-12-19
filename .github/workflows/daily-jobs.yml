@@ -1,0 +1,31 @@
+name: Daily jobs
+
+# Work that should happen every morning without anyone pressing a button.
+# Authenticated with the shared CRON_SECRET, like gps-sync.yml: the same
+# value must be set as a GitHub Actions secret and as a Vercel environment
+# variable (Production).
+
+on:
+  schedule:
+    - cron: "0 3 * * *" # 06:00 in Dar es Salaam (UTC+3)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preventive-maintenance:
+    name: Preventive maintenance scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Open tickets for vehicles that are due
+        run: |
+          status=$(curl -s -o /tmp/response.json -w "%{http_code}" -X POST \
+            "https://calvary-connect.vercel.app/api/maintenance/preventive" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}")
+          echo "HTTP status: $status"
+          cat /tmp/response.json
+          if [ "$status" -ge 300 ]; then
+            echo "::error::Preventive maintenance scan failed (HTTP $status). If it is 401, CRON_SECRET in Vercel does not match the GitHub secret."
+            exit 1
+          fi

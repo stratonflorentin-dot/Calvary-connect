@@ -76,9 +76,12 @@ browser's token to its calls.
 - **Trip revenue and VAT.** The automatic invoice treats the trip amount as
   excluding VAT and adds 18% (0% for transit). Confirm with the accountant
   whether sales staff enter trip prices with or without VAT.
-- **No automated tests in CI.** The finance tests (`supabase/tests/test155`
-  and `test156`) only run by hand. Add a GitHub Action that runs them and
-  `tsc` on every push.
+- ~~No automated tests in CI~~: **done.** CI had failed on every push. Its
+  test step passed a Jest flag that Vitest rejects, and the security scan
+  had no permission to upload. It now runs:
+  - the unit tests;
+  - all the finance database tests (`supabase/tests`);
+  - a block on critical advisories in production dependencies.
 
 ### Medium
 - **Session checks are hand-written in each API route.** There are about 10
@@ -90,9 +93,10 @@ browser's token to its calls.
   session that is already open keeps working until its token expires
   (1 hour by default). Shorten the token lifetime, or check `status` in
   middleware.
-- **Rate limiting on the public pages.** Quotation accept and reject have no
-  rate limit; booking requests, tracking and visits do. Add the same
-  `allow()` guard.
+- ~~Rate limiting on the public quotation pages~~: **done.**
+  - Quotation view, accept and reject are rate-limited.
+  - A token that isn't valid gets "not found".
+  - The customer no longer receives the staff's `internal_notes`.
 - **Audit trail.** Supplier bills, payments, petty cash and user changes are
   logged. Trips, fuel requests and maintenance status changes are not
   consistently logged. Add logging to those.
@@ -101,9 +105,13 @@ browser's token to its calls.
   Then do one test restore.
 
 ### Features worth building next
-1. **Month-end close.** A screen to lock a month so nobody can post into it,
-   showing the bank reconciliation status and unposted items. This makes the
-   monthly management accounts trustworthy.
+1. ~~Month-end close~~: **done.**
+   - Day-End Closings already locked a month.
+   - Migration 158 adds a checklist shown before Close. It covers draft
+     entries, unsent invoices, bills not in the books, deliveries with no
+     invoice, payments, bank and petty cash not in the books, and the trial
+     balance.
+   - Still to add: bank reconciliation status per account.
 2. **Trip profitability.** For each trip: revenue minus fuel, allowances,
    tolls and repairs. The views from migration 061 already exist; they need
    a page and a monthly summary for the CEO.
@@ -112,9 +120,10 @@ browser's token to its calls.
 4. **Driver mobile flow, offline first.** Start the trip, log fuel, then
    capture the POD with photo and signature, all while the signal is poor.
    The signature pad is fixed; queuing uploads offline is the next step.
-5. **Scheduled jobs.** Run these from Vercel Schedules with the
-   `CRON_SECRET`, not from someone pressing a button:
-   - the daily preventive-maintenance scan;
+5. **Scheduled jobs.** These should run with the `CRON_SECRET`, not when
+   someone presses a button:
+   - ~~the daily preventive-maintenance scan~~: **done**, at 06:00 in
+     `.github/workflows/daily-jobs.yml`;
    - insurance and licence expiry reminders;
    - overdue-invoice reminders.
 6. **Customer portal.** Customers already have tracking codes and public

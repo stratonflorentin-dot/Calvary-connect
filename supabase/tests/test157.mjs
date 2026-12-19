@@ -143,5 +143,22 @@ check("a rejected POD can't be verified", !!r.error && /rejected/.test(r.error),
 check("not callable by anon", (await one(`select has_function_privilege('anon','verify_pod(uuid)','execute') p`)).p === false);
 check("all posted entries balance", Number((await one(`select coalesce(sum(debit_amount - credit_amount),0) n from journal_entry_lines l join journal_entries j on j.id=l.journal_entry_id where j.is_posted`)).n) === 0);
 
+// ── 3. period_close_checklist (migration 158) ──
+await db.exec(strip(read("../migrations/158_period_close_checklist.sql")));
+const ym = await one(`select extract(year from current_date)::int y, extract(month from current_date)::int m`);
+await db.exec(`insert into journal_entries (entry_number, entry_date, date, status, is_posted) values ('JE-DRAFT', current_date, current_date, 'draft', false);
+  insert into invoices (invoice_number, customer_name, total_amount, status, type, issue_date) values ('BILL-X', 'Puma', 1000, 'pending', 'payable', current_date);
+  insert into proof_of_delivery (id, trip_id, pod_number, status, verified, verified_at) values (gen_random_uuid(), gen_random_uuid(), 'POD-ORPHAN', 'verified', true, now());`);
+r = await as("ACCOUNTANT", `select period_close_checklist($1, $2) c`, [ym.y, ym.m]);
+const items = Object.fromEntries((r.rows?.[0]?.c?.items ?? []).map((i) => [i.key, Number(i.count)]));
+check("checklist runs", !r.error && Object.keys(items).length === 8, r.error ?? JSON.stringify(items));
+check("counts the draft journal entry", items.draft_journals === 1, JSON.stringify(items));
+check("counts the two draft customer invoices raised above", items.draft_invoices === 2, String(items.draft_invoices));
+check("counts supplier bills not in the books (BILL-OLD and BILL-X)", items.unbooked_bills === 2, String(items.unbooked_bills));
+check("counts the verified delivery with no invoice", items.uninvoiced_pods === 1, String(items.uninvoiced_pods));
+check("books balance", items.trial_balance === 0, String(items.trial_balance));
+r = await as("CASHIER", `select period_close_checklist($1, $2) c`, [ym.y, ym.m]);
+check("cashier can't run it", !!r.error, r.error);
+
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASS");
 process.exit(fails ? 1 : 0);

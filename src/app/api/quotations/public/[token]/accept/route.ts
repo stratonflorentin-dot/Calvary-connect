@@ -1,9 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { allow } from "@/lib/public-site";
+
+const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ token: string }> }) {
+  // Public link: limit lookups per visitor, and answer "not found" for
+  // anything that isn't a token, instead of a database error.
+  if (!allow("quotation-public", request, 30, 60_000)) {
+    return NextResponse.json({ error: "Too many requests. Please wait a minute and try again." }, { status: 429, headers: { "Retry-After": "60" } });
+  }
   try {
     const { token } = await params;
+    if (!TOKEN.test(token)) return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
     const admin = supabaseAdmin();
 
     const { data: quotation, error: findErr } = await admin
@@ -73,6 +82,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     return NextResponse.json({ quotation: updated, shipment });
   } catch (error: any) {
     console.error("POST /api/quotations/public/[token]/accept error:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong. Please try again, or contact us." }, { status: 500 });
   }
 }
