@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
 import { InsuranceService } from '@/services/insurance-service';
-import { AiRequestAuthError, authenticateAiRequest } from '@/lib/ai-request-auth';
+import { ApiAuthError, requireStaff } from '@/lib/api-auth';
+
+const INSURANCE_ROLES = ['CEO', 'ADMIN', 'HR', 'OPERATOR', 'ACCOUNTANT', 'MECHANIC'];
 
 export async function GET(req: Request) {
   try {
     // Require a valid session — InsuranceService reads via the service-role
     // client (RLS-bypassing), so this must not be callable unauthenticated.
-    await authenticateAiRequest(req);
+    await requireStaff(req, INSURANCE_ROLES);
     const { searchParams } = new URL(req.url);
     const checkType = searchParams.get('type') || 'tira';
 
@@ -49,7 +51,7 @@ export async function GET(req: Request) {
     );
   } catch (error: any) {
     console.error('GET /api/insurance/compliance error:', error);
-    const status = error instanceof AiRequestAuthError ? error.status : 500;
+    const status = error instanceof ApiAuthError ? error.status : 500;
     return NextResponse.json({ error: error.message }, { status });
   }
 }

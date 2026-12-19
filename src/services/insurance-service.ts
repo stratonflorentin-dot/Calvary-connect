@@ -4,6 +4,20 @@ import { TruckInsurance, InsuranceClaim, InsuranceSummary, InsuranceStatus } fro
 import { AuditService } from './audit-service';
 import { addDays, differenceInDays, parseISO } from 'date-fns';
 
+// Roles that see the Insurance and Fleet Compliance pages (route-config.ts).
+// Everyone else, drivers included, was able to read and change every policy
+// through these service-role queries just by being signed in.
+const INSURANCE_ROLES = ['CEO', 'ADMIN', 'HR', 'OPERATOR', 'ACCOUNTANT', 'MECHANIC'];
+
+type InsuranceUser = { id: string; name: string; role: string };
+
+function assertInsuranceRole(user: InsuranceUser | null, action: string): asserts user is InsuranceUser {
+  if (!user) throw new Error(`You must be signed in to ${action}.`);
+  if (!INSURANCE_ROLES.includes(String(user.role).toUpperCase())) {
+    throw new Error(`Your role is not allowed to ${action}.`);
+  }
+}
+
 // Get current user for audit logging. API routes have no cookie session, so
 // callers pass the browser's access token and we validate it server-side.
 async function getCurrentUser(accessToken?: string) {
@@ -14,9 +28,11 @@ async function getCurrentUser(accessToken?: string) {
 
   const { data: profile } = await supabaseAdmin()
     .from('user_profiles')
-    .select('name, role')
+    .select('name, role, status')
     .eq('id', user.id)
     .single();
+  // A deactivated account keeps a valid token until it expires.
+  if (!profile || ['deleted', 'inactive', 'suspended'].includes(String(profile.status ?? '').toLowerCase())) return null;
 
   return {
     id: user.id,
@@ -30,7 +46,7 @@ export class InsuranceService {
   
   static async createInsurance(insurance: Omit<TruckInsurance, 'id' | 'created_at' | 'updated_at'>, accessToken?: string) {
     const user = await getCurrentUser(accessToken);
-    if (!user) throw new Error('You must be signed in to add an insurance policy.');
+    assertInsuranceRole(user, 'add an insurance policy');
     
     // Validate TIRA compliance for Tanzania
     const status = this.calculateInsuranceStatus(insurance.expiry_date);
@@ -68,7 +84,7 @@ export class InsuranceService {
 
   static async updateInsurance(id: string, updates: Partial<TruckInsurance>, accessToken?: string) {
     const user = await getCurrentUser(accessToken);
-    if (!user) throw new Error('You must be signed in to update an insurance policy.');
+    assertInsuranceRole(user, 'update an insurance policy');
     const { data: oldData } = await supabaseAdmin()
       .from('truck_insurance')
       .select('*')
@@ -110,7 +126,7 @@ export class InsuranceService {
 
   static async deleteInsurance(id: string, accessToken?: string) {
     const user = await getCurrentUser(accessToken);
-    if (!user) throw new Error('You must be signed in to delete an insurance policy.');
+    assertInsuranceRole(user, 'delete an insurance policy');
     const { data: oldData } = await supabaseAdmin()
       .from('truck_insurance')
       .select('*')
@@ -139,7 +155,7 @@ export class InsuranceService {
 
   static async getInsurance(id: string, accessToken?: string) {
     const user = await getCurrentUser(accessToken);
-    if (!user) throw new Error('You must be signed in to view insurance policies.');
+    assertInsuranceRole(user, 'view insurance policies');
 
     const { data, error } = await supabaseAdmin()
       .from('truck_insurance')
@@ -168,7 +184,7 @@ export class InsuranceService {
     policy_type?: string;
   }, accessToken?: string) {
     const user = await getCurrentUser(accessToken);
-    if (!user) throw new Error('You must be signed in to view insurance policies.');
+    assertInsuranceRole(user, 'view insurance policies');
 
     let query = supabaseAdmin().from('truck_insurance').select('*');
     
@@ -263,7 +279,7 @@ export class InsuranceService {
 
   static async bulkImportInsurance(records: Array<Partial<TruckInsurance>>, accessToken?: string) {
     const user = await getCurrentUser(accessToken);
-    if (!user) throw new Error('You must be signed in to import insurance policies.');
+    assertInsuranceRole(user, 'import insurance policies');
     const results = { success: 0, failed: 0, errors: [] as string[] };
 
     for (const record of records) {

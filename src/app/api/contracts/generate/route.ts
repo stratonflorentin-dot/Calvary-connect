@@ -3,6 +3,10 @@ import fs from 'fs';
 import path from 'path';
 import PizZip from 'pizzip';
 import Docxtemplater from 'docxtemplater';
+import { ApiAuthError, requireStaff } from '@/lib/api-auth';
+
+// Same roles as the Sales pages that build contracts.
+const CONTRACT_ROLES = ['CEO', 'ADMIN', 'OPERATOR', 'ACCOUNTANT', 'SALESMAN'];
 
 async function buildHtml(data: any) {
   const template = data.template || {};
@@ -49,11 +53,18 @@ async function buildHtml(data: any) {
 }
 
 export async function POST(req: Request) {
+  // Signed-in sales staff only: this starts a headless browser for PDFs and
+  // was open to anyone. (It also logged every customer's contract data.)
+  try {
+    await requireStaff(req, CONTRACT_ROLES);
+  } catch (err) {
+    const status = err instanceof ApiAuthError ? err.status : 401;
+    return new Response(err instanceof Error ? err.message : 'Sign in to continue.', { status });
+  }
   try {
     const url = new URL(req.url);
     const format = url.searchParams.get('format');
     const body = await req.json();
-    console.log('Request body:', body);
     const data = body?.data || {};
 
     if (format === 'pdf') {

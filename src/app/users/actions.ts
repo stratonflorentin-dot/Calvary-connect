@@ -32,29 +32,48 @@ async function requireUserManager(accessToken: string, allowedRoles: string[]) {
   return { admin, user, role };
 }
 
-/** After login/signup: mark invited profiles active (bypasses RLS). */
-export async function activateUserOnLoginAction(
-  authUserId: string,
-  email: string,
-) {
-  const supabaseAdmin = getAdminClient();
-  const normalizedEmail = email.toLowerCase().trim();
+/**
+ * The caller, from their verified access token. Server actions can be called
+ * by anyone who finds their id in the page's code, so who the caller is must
+ * never come from arguments: these actions used to take the auth id and
+ * email as plain arguments, which let anyone attach their own login to any
+ * profile (the CEO's included) by naming its email.
+ */
+async function verifiedCaller(accessToken: string) {
+  if (!accessToken) throw new Error("Sign in again to continue.");
+  const admin = getAdminClient();
+  const { data: { user }, error } = await admin.auth.getUser(accessToken);
+  if (error || !user?.email) throw new Error("Your session is invalid or expired. Sign in again.");
+  return { admin, user, email: user.email.toLowerCase().trim() };
+}
+
+/**
+ * Finds the profile this login may claim: its own (same id), or an invited
+ * profile with the same email that no one has claimed yet. An active profile
+ * with another id is never handed over.
+ */
+async function claimableProfile(admin: ReturnType<typeof getAdminClient>, authUserId: string, email: string) {
+  const { data: byId } = await admin.from("user_profiles").select("*").eq("id", authUserId).maybeSingle();
+  if (byId) return byId as Record<string, any>;
+  const { data: byEmail } = await admin.from("user_profiles").select("*").ilike("email", email).maybeSingle();
+  // ...and never one that someone has already signed in with.
+  if (byEmail && isInvitedLikeStatus((byEmail as any).status) && !(byEmail as any).last_login_at) {
+    return byEmail as Record<string, any>;
+  }
+  return null;
+}
+
+/** After login: link an invited profile to this login and mark it active. */
+export async function activateUserOnLoginAction(accessToken: string) {
+  const { admin: supabaseAdmin, user, email } = await verifiedCaller(accessToken);
+  const authUserId = user.id;
   const now = new Date().toISOString();
 
-  const { data: byId } = await supabaseAdmin
-    .from("user_profiles")
-    .select("*")
-    .eq("id", authUserId)
-    .maybeSingle();
-
-  const { data: byEmail } = await supabaseAdmin
-    .from("user_profiles")
-    .select("*")
-    .ilike("email", normalizedEmail)
-    .maybeSingle();
-
-  const profile = (byId || byEmail) as Record<string, any> | null;
+  const profile = await claimableProfile(supabaseAdmin, authUserId, email);
   if (!profile) return null;
+  // Claiming someone's invitation needs a confirmed email address, so a
+  // stranger can't sign up first with an invited person's email.
+  if (profile.id !== authUserId && !user.email_confirmed_at) return null;
 
   const updates: Record<string, string> = {
     id: authUserId,
@@ -67,10 +86,8 @@ export async function activateUserOnLoginAction(
     updates.status_reason = "Account activated after sign-in";
   }
 
-  const { data, error } = await supabaseAdmin
-    .from("user_profiles")
-    .update(updates)
-    .eq("email", profile?.email || normalizedEmail)
+  const target = supabaseAdmin.from("user_profiles").update(updates);
+  const { data, error } = await (profile.id ? target.eq("id", profile.id) : target.ilike("email", email))
     .select()
     .single();
 
@@ -238,7 +255,9 @@ export async function updateUserAction(userId: string, updateData: any, accessTo
   const ALLOWED_COLUMNS = [
     'name', 'email', 'role', 'phone', 'avatar_url', 'status',
     'license_number', 'license_expiry', 'license_class', 'compliance_status',
-    'updated_at', 'last_login_at', 'last_activity_at', 'login_count',
+    // last_login_at and login_count are set by sign-in only: clearing
+    // last_login_at would make a used account claimable again.
+    'updated_at', 'last_activity_at',
     'status_reason', 'salary', 'department',
     'invited_at', 'invited_by',
   ];
@@ -275,6 +294,26 @@ export async function updateUserAction(userId: string, updateData: any, accessTo
     .select("*")
     .eq("id", userId)
     .maybeSingle();
+  if (!before) throw new Error("User was not found.");
+
+  // HR may manage staff, but not the people above them: otherwise HR could
+  // demote the CEO, or point the CEO's profile at an email HR controls and
+  // set it back to "invited" so that signing up with it claims the profile.
+  if (role === "HR" && ["CEO", "ADMIN"].includes(String((before as any).role).toUpperCase())) {
+    throw new Error("HR cannot change CEO or ADMIN accounts.");
+  }
+  // An account that has signed in can't be turned back into an open
+  // invitation by changing its email, for the same reason.
+  if (
+    sanitized.email !== undefined &&
+    String(sanitized.email).toLowerCase().trim() !== String((before as any).email ?? "").toLowerCase().trim() &&
+    (before as any).last_login_at
+  ) {
+    throw new Error("The email of an account that has signed in can't be changed here. Ask the person to change it from their own profile.");
+  }
+  if (actor.id === userId && sanitized.role !== undefined && String(sanitized.role).toUpperCase() !== role) {
+    throw new Error("You can't change your own role.");
+  }
 
   const { error } = await supabaseAdmin
     .from("user_profiles")
@@ -302,42 +341,50 @@ export async function updateUserAction(userId: string, updateData: any, accessTo
   return true;
 }
 
-export async function checkInviteAction(email: string) {
+/**
+ * Sign-up gate: is there an unclaimed invitation for this email? Answers
+ * yes/no only. (It used to return the whole profile, salary included, to
+ * anyone who typed an email.)
+ */
+export async function checkInviteAction(email: string): Promise<{ invited: true } | null> {
   let supabaseAdmin;
   try {
     supabaseAdmin = getAdminClient();
   } catch {
     return null;
   }
+  const normalized = String(email || "").toLowerCase().trim();
+  if (!normalized) return null;
 
   const { data, error } = await supabaseAdmin
     .from("user_profiles")
-    .select("*")
-    .ilike("email", email)
-    .single();
-
-  if (error) {
-    if (error.code === 'PGRST116') return null; // Not found
-    throw new Error(error.message);
-  }
-  return data;
+    .select("status")
+    .ilike("email", normalized)
+    .maybeSingle();
+  if (error) throw new Error("Could not check the invitation. Try again.");
+  return data && isInvitedLikeStatus((data as any).status) ? { invited: true } : null;
 }
 
-export async function linkUserProfileAction(email: string, authId: string, name: string) {
-  const supabaseAdmin = getAdminClient();
+/** Right after sign-up (when the session is already live): claim the invitation. */
+export async function linkUserProfileAction(accessToken: string, name: string) {
+  const { admin: supabaseAdmin, user, email } = await verifiedCaller(accessToken);
   const now = new Date().toISOString();
 
-  const { data, error } = await supabaseAdmin
-    .from("user_profiles")
-    .update({
-      id: authId,
-      name: name,
-      status: "active",
-      status_reason: "Account activated after signup",
-      last_login_at: now,
-      updated_at: now,
-    })
-    .ilike("email", email)
+  const profile = await claimableProfile(supabaseAdmin, user.id, email);
+  if (!profile) throw new Error("No invitation found for this email.");
+  if (profile.id !== user.id && !user.email_confirmed_at) {
+    throw new Error("Confirm your email address, then sign in to finish setting up your account.");
+  }
+
+  const target = supabaseAdmin.from("user_profiles").update({
+    id: user.id,
+    name: String(name || "").trim().slice(0, 120) || profile.name,
+    status: "active",
+    status_reason: "Account activated after signup",
+    last_login_at: now,
+    updated_at: now,
+  });
+  const { data, error } = await (profile.id ? target.eq("id", profile.id) : target.ilike("email", email))
     .select()
     .single();
 

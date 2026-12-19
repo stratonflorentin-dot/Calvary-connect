@@ -16,14 +16,27 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!["sent", "viewed"].includes(quotation.status)) {
       return NextResponse.json({ error: `This quotation is already ${quotation.status} and can't be accepted.` }, { status: 409 });
     }
+    // A quote past its "valid until" date can't be accepted at the old price.
+    if (quotation.valid_until && String(quotation.valid_until).slice(0, 10) < new Date().toISOString().slice(0, 10)) {
+      return NextResponse.json(
+        { error: "This quotation has expired. Please contact us for an updated quote." },
+        { status: 410 },
+      );
+    }
 
+    // Only the first of two clicks wins: the update is conditional on the
+    // status still being open, so a double submit can't make two shipments.
     const { data: updated, error } = await admin
       .from("quotations")
       .update({ status: "accepted", accepted_at: new Date().toISOString() })
       .eq("id", quotation.id)
+      .in("status", ["sent", "viewed"])
       .select()
       .maybeSingle();
     if (error) throw error;
+    if (!updated) {
+      return NextResponse.json({ error: "This quotation was just accepted." }, { status: 409 });
+    }
 
     // Accepted quotation converts 1:1 into a Shipment, inheriting client/
     // route/currency/total — the one automatic trigger point in the whole

@@ -73,6 +73,9 @@ function reasonToSchedule(v: Vehicle): string | null {
 
 export async function runPreventiveMaintenanceScheduler(
   actorId = "system",
+  // The server route passes its service-role client: the shared browser
+  // client has no session on the server, so its queries ran as "anon".
+  db: typeof supabase = supabase,
 ): Promise<ScheduleResult> {
   const result: ScheduleResult = {
     scanned: 0,
@@ -82,7 +85,7 @@ export async function runPreventiveMaintenanceScheduler(
     errors: [],
   };
 
-  const { data: vehicles, error: vErr } = await supabase.from("vehicles").select("*");
+  const { data: vehicles, error: vErr } = await db.from("vehicles").select("*");
   if (vErr) {
     result.errors.push(`vehicles: ${vErr.message}`);
     return result;
@@ -92,7 +95,7 @@ export async function runPreventiveMaintenanceScheduler(
   result.scanned = list.length;
   if (list.length === 0) return result;
 
-  const { data: openRows, error: openErr } = await supabase
+  const { data: openRows, error: openErr } = await db
     .from("maintenance_records")
     .select("vehicle_id")
     .in("status", ["requested", "scheduled", "in_progress"]);
@@ -128,7 +131,7 @@ export async function runPreventiveMaintenanceScheduler(
 
   if (rowsToInsert.length === 0) return result;
 
-  const { data: inserted, error: insertErr } = await supabase
+  const { data: inserted, error: insertErr } = await db
     .from("maintenance_records")
     .insert(rowsToInsert)
     .select();

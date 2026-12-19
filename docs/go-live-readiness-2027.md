@@ -1,0 +1,147 @@
+# Go-live readiness for January 2027
+
+Written 19 December 2026 from a review of the code in this repository. I could
+not see the live database, so anything marked **check** has to be confirmed
+there (the queries are in `supabase/diagnostics/`).
+
+## 1. Fixed in this round
+
+| Area | Problem | Fix |
+| --- | --- | --- |
+| Sign-in | Two sign-in functions took a user id and an email from the browser without checking them. Anyone could attach their own login to any profile, the CEO's included, by naming its email. A third returned the whole profile, salary included, to anyone who typed an email. | The server now reads who the caller is from their session token. Only an unused invitation can be claimed, and only with a confirmed email. The invitation check answers yes or no and nothing more. |
+| User management | HR could edit CEO and admin accounts. Changing such an account's email and setting it back to "invited" gave HR a way to take it over. Managers could also clear the "last login" field. | HR can't change CEO or admin accounts. A used account's email can't be changed from this screen. Nobody can change their own role. Login fields are set by sign-in only. |
+| Insurance | Any signed-in user, a driver included, could read, create, change and delete insurance policies. | Only the roles that see the Insurance and Compliance pages can use these endpoints. |
+| Insurance | The policy page loaded its claims from an endpoint that didn't exist, so the claims list was always empty. | Added `/api/insurance/[id]/claims`. |
+| Maintenance | Anyone, even without signing in, could run the preventive-maintenance scan, and so could a plain link visit (GET). It also ran with no database rights on the server. | Now needs a CEO, admin, operator or mechanic, or the `CRON_SECRET`. Runs with server rights. POST only. |
+| Contracts | Anyone could call the contract generator, which starts a headless browser for PDFs. It also logged every customer's contract details. | Sales roles only. The logging is removed. |
+| Quotations | A customer could accept a quotation after its "valid until" date. A double click could create two shipments. | An expired quote can't be accepted, and only the first accept counts. |
+| Delivery to invoice | Verifying a POD wrote to two invoice columns no migration creates (`invoice_date`, `vat_rate`). The automatic invoice could fail, and the customer name was never set. | It now writes the same columns as the Customer Invoices page, plus the customer name and shipment link. |
+
+Shared building blocks added: `src/lib/api-auth.ts`, a sign-in and role
+check for API routes, and `src/lib/auth-headers.ts`, which adds the
+browser's token to its calls.
+
+## 2. Check in the live database before January
+
+1. **Run `supabase/diagnostics/security_check.sql`.** Each row it returns is
+   one of these:
+   - a table with no access rules;
+   - a rule that lets anyone change data;
+   - a table the public can read;
+   - an owner-rights function anyone may call;
+   - a user whose role the app doesn't know.
+
+   Migration 000 gave the public full access to about 30 tables. Later
+   migrations remove those rules, but this query is what confirms the live
+   database matches.
+2. **Run `supabase/diagnostics/supplier_bills_check.sql`.** It lists bills
+   not yet in the books, and payments or bank movements with no journal
+   entry.
+3. **Confirm migrations 001 to 156 are all applied.** Use
+   `select * from schema_migrations order by 1 desc limit 20;`.
+4. **Supabase Auth settings:**
+   - Turn on "Confirm email".
+   - Turn off open sign-ups if only invited staff should register.
+   - Set the Site URL to the production domain.
+5. **Vercel environment.**
+   - Set `CRON_SECRET` if a scheduled job is meant to run the maintenance
+     scan or the GPS sync.
+   - Check that `SUPABASE_SERVICE_ROLE_KEY` exists only on the server and
+     never as `NEXT_PUBLIC_…`.
+6. **Opening balances.** Before 1 January, post one opening journal entry
+   per account:
+   - bank and mobile money balances;
+   - unpaid customer invoices (receivables);
+   - unpaid supplier bills (payables);
+   - petty cash.
+
+   Then check that the Trial Balance balances.
+7. **Chart of accounts.** Account 2001 is a duplicate of 2101 (Payables).
+   Make sure nothing posts to 2001, then deactivate it.
+8. **Document numbers.** Invoice numbers come from `INV-<trip number>` or
+   from the time of day (`INV-<8 digits>`). Start 2027 on one numbering
+   series, the `next_doc_number` function the shipments already use, so TRA
+   receipts and statements line up.
+
+## 3. Still to do (ranked by risk)
+
+### High
+- **Customer invoices are saved from the browser.** The browser writes the
+  table directly, and only the database rules stop mistakes. Supplier bills,
+  payments and petty cash now go through one database function each, so they
+  are all-or-nothing. Customer invoices still go through two steps: insert,
+  then `send_invoice`. Give them a single `create_customer_invoice` function
+  in the same way, with one numbering series and the credit-limit check
+  inside it.
+- **POD verification is several separate steps:**
+  1. Update the POD.
+  2. Insert the invoice.
+  3. Post it to the books.
+  4. Update the trip.
+
+  If one step fails halfway, the records disagree, for example a verified
+  POD with no invoice. Move all four into one database function.
+- **Trip revenue and VAT.** The automatic invoice treats the trip amount as
+  excluding VAT and adds 18% (0% for transit). Confirm with the accountant
+  whether sales staff enter trip prices with or without VAT.
+- **No automated tests in CI.** The finance tests (`supabase/tests/test155`
+  and `test156`) only run by hand. Add a GitHub Action that runs them and
+  `tsc` on every push.
+
+### Medium
+- **Session checks are hand-written in each API route.** There are about 10
+  of them (`requireFleetReportAccess`, `requireAgentAccess`,
+  `authenticateAiRequest`, `requireStatutoryAccess`, and others). Move them
+  onto `requireStaff` one by one, so a deactivated user is refused
+  everywhere the same way.
+- **Signing out deactivated users.** Removing a user bans their login, but a
+  session that is already open keeps working until its token expires
+  (1 hour by default). Shorten the token lifetime, or check `status` in
+  middleware.
+- **Rate limiting on the public pages.** Quotation accept and reject have no
+  rate limit; booking requests, tracking and visits do. Add the same
+  `allow()` guard.
+- **Audit trail.** Supplier bills, payments, petty cash and user changes are
+  logged. Trips, fuel requests and maintenance status changes are not
+  consistently logged. Add logging to those.
+- **Backups.** The Supabase free tier keeps no point-in-time backups.
+  Either upgrade, or schedule a nightly `pg_dump` to storage you control.
+  Then do one test restore.
+
+### Features worth building next
+1. **Month-end close.** A screen to lock a month so nobody can post into it,
+   showing the bank reconciliation status and unposted items. This makes the
+   monthly management accounts trustworthy.
+2. **Trip profitability.** For each trip: revenue minus fuel, allowances,
+   tolls and repairs. The views from migration 061 already exist; they need
+   a page and a monthly summary for the CEO.
+3. **TRA EFD/VFD integration** for customer invoices, so a fiscal receipt is
+   issued when an invoice is sent, not added later.
+4. **Driver mobile flow, offline first.** Start the trip, log fuel, then
+   capture the POD with photo and signature, all while the signal is poor.
+   The signature pad is fixed; queuing uploads offline is the next step.
+5. **Scheduled jobs.** Run these from Vercel Schedules with the
+   `CRON_SECRET`, not from someone pressing a button:
+   - the daily preventive-maintenance scan;
+   - insurance and licence expiry reminders;
+   - overdue-invoice reminders.
+6. **Customer portal.** Customers already have tracking codes and public
+   quotation links. Add their statement of account and invoice copies there.
+7. **Budgets against actuals.** Compare each month with the 2027 budget for
+   each account and each vehicle.
+
+## 4. A suggested January routine
+
+- **Daily:**
+  - Post bank and mobile money movements.
+  - Verify the previous day's PODs; each one creates its invoice.
+  - Top up petty cash.
+- **Weekly:**
+  - Pay supplier bills from Vendor Bills.
+  - Review the aging report.
+  - Review the fuel anomalies.
+- **Monthly:**
+  - Reconcile each bank account.
+  - Run the Trial Balance, P&L and Balance Sheet.
+  - Run payroll.
+  - Lock the month, once month-end close exists.

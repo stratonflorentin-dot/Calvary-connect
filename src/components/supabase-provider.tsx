@@ -52,7 +52,10 @@ export function SupabaseProvider({ children }: { children: ReactNode }) {
     const recordLoginAndActivate = async (uid: string, status: unknown, userEmail: string) => {
       const wasInvited = invitedLike(status);
       try {
-        const updated = await activateUserOnLoginAction(uid, userEmail);
+        // The server works out who we are from the session token.
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return wasInvited;
+        const updated = await activateUserOnLoginAction(session.access_token);
         if (updated?.status === 'active') return true;
       } catch (err) {
         console.warn('[SupabaseProvider] activateUserOnLoginAction:', err);
@@ -337,9 +340,9 @@ export function SupabaseProvider({ children }: { children: ReactNode }) {
         throw signInError;
       }
 
-      if (signInData?.user?.email) {
+      if (signInData?.session?.access_token) {
         try {
-          await activateUserOnLoginAction(signInData.user.id, signInData.user.email);
+          await activateUserOnLoginAction(signInData.session.access_token);
         } catch (activateErr) {
           console.warn('[SupabaseProvider] Post-login activation:', activateErr);
         }
@@ -370,7 +373,7 @@ export function SupabaseProvider({ children }: { children: ReactNode }) {
       }
 
       console.log('[SupabaseProvider] Invitation found, creating Supabase auth account');
-      const { data: { user: authUser }, error: signUpError } = await supabase.auth.signUp({
+      const { data: { user: authUser, session: signUpSession }, error: signUpError } = await supabase.auth.signUp({
         email: normalizedEmail,
         password,
       });
@@ -380,10 +383,12 @@ export function SupabaseProvider({ children }: { children: ReactNode }) {
         throw signUpError;
       }
 
-      if (authUser) {
+      // With email confirmation on there is no session yet: the invitation is
+      // claimed at the first sign-in after confirming (activateUserOnLoginAction).
+      if (authUser && signUpSession?.access_token) {
         console.log('[SupabaseProvider] Auth account created, linking profile');
         try {
-          await linkUserProfileAction(normalizedEmail, authUser.id, name);
+          await linkUserProfileAction(signUpSession.access_token, name);
           console.log('[SupabaseProvider] Profile linked successfully via Server Action');
         } catch (profileError: unknown) {
           const msg = profileError instanceof Error ? profileError.message : String(profileError);

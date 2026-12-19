@@ -7,7 +7,7 @@ function getAccessToken(req: Request): string | undefined {
 }
 
 function authErrorStatus(message: string): number {
-    return /signed in/i.test(message) ? 401 : 500;
+    return /signed in/i.test(message) ? 401 : /not allowed/i.test(message) ? 403 : 500;
 }
 
 export async function GET(req: Request) {

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useSupabase } from '@/components/supabase-provider';
 import { supabase } from '@/lib/supabase';
+import { authHeaders } from '@/lib/auth-headers';
 import { toast } from '@/hooks/use-toast';
 import { useRole } from '@/hooks/use-role';
 import { Button } from '@/components/ui/button';
@@ -439,10 +440,9 @@ export function ContractGenerator({ customerId, onClose, onSaved }: { customerId
         customer: selectedCustomerData
       };
 
-      console.log('Sending payload to backend:', payload);
       const res = await fetch('/api/contracts/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ data: payload })
       });
 
@@ -492,7 +492,7 @@ export function ContractGenerator({ customerId, onClose, onSaved }: { customerId
 
       const res = await fetch('/api/contracts/generate?format=pdf', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ data: payload })
       });
 

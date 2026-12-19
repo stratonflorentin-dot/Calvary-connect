@@ -191,20 +191,32 @@ export default function PODPage() {
           const vatAmount = tripRevenue * (vatRate / 100);
           const totalAmount = tripRevenue + vatAmount;
 
+          // Same columns the Customer Invoices page writes. This used to set
+          // invoice_date and vat_rate, which no migration creates, so the
+          // insert failed and verified deliveries were never billed.
+          const customerName = trip.client_name ?? trip.customer_name ?? trip.client ?? null;
           const { data: newInvoice, error: invoiceError } = await supabase.from("invoices").insert([{
           invoice_number: invoiceNumber,
-          customer_id: trip.customer_id,
+          type: 'receivable',
+          customer_id: trip.customer_id ?? null,
+          customer_name: customerName,
+          client_name: customerName,
           trip_id: trip.id,
           pod_id: pod.id,
-          invoice_date: new Date().toISOString().split('T')[0],
+          shipment_id: trip.shipment_id ?? null,
+          issue_date: new Date().toISOString().split('T')[0],
           due_date: format(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000), 'yyyy-MM-dd'),
+          amount: tripRevenue,
           subtotal: tripRevenue,
-          vat_rate: vatRate,
+          vat_applicable: vatRate > 0,
           vat_amount: vatAmount,
           total_amount: totalAmount,
+          total_payable: totalAmount,
           currency: trip.currency || 'TZS',
           status: 'draft',
-          notes: `Auto-generated from verified POD ${pod.pod_number}`,
+          auto_generated: true,
+          generated_after_pod: true,
+          description: `Transport ${trip.origin ?? ''} to ${trip.destination ?? ''} (POD ${pod.pod_number})`,
           }]).select("id").single();
 
           if (invoiceError) {

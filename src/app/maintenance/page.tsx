@@ -7,6 +7,7 @@ import { useCurrency } from '@/hooks/use-currency';
 import { useLanguage } from '@/hooks/use-language';
 import { useState } from 'react';
 import Link from 'next/link';
+import { authHeaders } from '@/lib/auth-headers';
 import { PageHeader, SectionCard, StatCard } from '@/components/shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -56,7 +57,7 @@ export default function MaintenancePage() {
     const runPreventiveScan = async () => {
         setScanning(true);
         try {
-            const res = await fetch('/api/maintenance/preventive', { method: 'POST' });
+            const res = await fetch('/api/maintenance/preventive', { method: 'POST', headers: await authHeaders() });
             const json = await res.json();
             if (!json.ok) throw new Error(json.error ?? 'Scan failed');
             toast({
