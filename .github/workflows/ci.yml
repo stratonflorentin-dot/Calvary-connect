@@ -135,3 +135,5 @@ jobs:
           # live in Vercel, which builds the deployed site itself.
           NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
           NEXT_PUBLIC_SUPABASE_ANON_KEY: placeholder-anon-key
+          # Some API routes create their server client when the file loads.
+          SUPABASE_SERVICE_ROLE_KEY: placeholder-service-key
